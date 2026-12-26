@@ -8,12 +8,21 @@
 /out/
 next-env.d.ts
 
-# testing
+# testing (local only — never commit or push test files)
 /coverage
 /playwright-report
 /test-results
 /blob-report
 /playwright/.cache
+*.test.ts
+*.test.tsx
+*.spec.ts
+*.spec.tsx
+src/test/
+e2e/
+vitest.config.ts
+playwright.config.ts
+evals/scratch.json
 
 # local design references and scratch files
 design-refs/
