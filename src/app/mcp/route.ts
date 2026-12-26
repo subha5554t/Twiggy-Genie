@@ -191,28 +191,32 @@ const initializeServer = (server: any) => {
     if (originResp) return mcpError("Origin not allowed");
     const profile = await getProfile(userId);
     if (!profile) return mcpError("Profile not found");
-    const result = await searchRestaurants({
-      userId,
-      city: city ?? profile.city,
-      lat: Number(profile.lat),
-      lng: Number(profile.lng),
-      cuisine,
-      dish,
-      diet: diet ?? null,
-      allergens: (allergens ?? []) as Allergen[],
-      maxPrice,
-      minRating,
-      maxEta,
-      minSpice,
-      maxSpice,
-      openOnly,
-      orderBy,
-      limit,
-    });
-    return mcpOk(`Found ${result.total} restaurants`, {
-      restaurants: result.restaurants,
-      total: result.total,
-    });
+    try {
+      const result = await searchRestaurants({
+        userId,
+        city: city ?? profile.city,
+        lat: Number(profile.lat),
+        lng: Number(profile.lng),
+        cuisine,
+        dish,
+        diet: diet ?? null,
+        allergens: (allergens ?? []) as Allergen[],
+        maxPrice,
+        minRating,
+        maxEta,
+        minSpice,
+        maxSpice,
+        openOnly,
+        orderBy,
+        limit,
+      });
+      return mcpOk(`Found ${result.total} restaurants`, {
+        restaurants: result.restaurants,
+        total: result.total,
+      });
+    } catch (e) {
+      return mcpError(e instanceof Error ? e.message : String(e));
+    }
   });
 
   // ------------------------------------------------------------------
@@ -253,16 +257,20 @@ const initializeServer = (server: any) => {
     if (!userId) return mcpError("Not authenticated");
     const originResp = checkOrigin(ctx.http?.req as Request);
     if (originResp) return mcpError("Origin not allowed");
-    const result = await getMenu({
-      userId,
-      restaurantId,
-      diet: diet ?? null,
-      allergens: (allergens ?? []) as Allergen[],
-    });
-    return mcpOk(`Menu for ${result.restaurant.name}`, {
-      restaurant: result.restaurant,
-      dishes: result.dishes,
-    });
+    try {
+      const result = await getMenu({
+        userId,
+        restaurantId,
+        diet: diet ?? null,
+        allergens: (allergens ?? []) as Allergen[],
+      });
+      return mcpOk(`Menu for ${result.restaurant.name}`, {
+        restaurant: result.restaurant,
+        dishes: result.dishes,
+      });
+    } catch (e) {
+      return mcpError(e instanceof Error ? e.message : String(e));
+    }
   });
 
   // ------------------------------------------------------------------
