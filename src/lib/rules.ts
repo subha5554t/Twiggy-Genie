@@ -11,6 +11,13 @@
 import { createHash } from "node:crypto";
 
 export type Diet = "veg" | "jain" | "eggetarian" | "nonveg";
+export type City =
+  | "Bengaluru"
+  | "Mumbai"
+  | "Delhi"
+  | "Hyderabad"
+  | "Chennai"
+  | "Pune";
 export type Allergen =
   | "peanut"
   | "tree_nut"
@@ -383,4 +390,10 @@ export const CITY_DEFAULTS: ReadonlyArray<CityDefault> = [
 
 export function cityDefault(city: string): CityDefault | undefined {
   return CITY_DEFAULTS.find((c) => c.city.toLowerCase() === city.toLowerCase());
+}
+
+/** Clamp a quantity to 0..MAX_QTY_PER_LINE. Non-finite => 0. */
+export function clampQty(qty: number): number {
+  if (!Number.isFinite(qty)) return 0;
+  return Math.min(MAX_QTY_PER_LINE, Math.max(0, Math.trunc(qty)));
 }

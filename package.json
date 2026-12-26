@@ -17,7 +17,7 @@
     "test:integration": "vitest run src/**/*.integration.test.ts"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.144",
+    "@ai-sdk/google": "^4.0.149",
     "@modelcontextprotocol/server": "^2.6.0",
     "@react-three/drei": "10.7.9",
     "@react-three/fiber": "9.8.2",

@@ -1,0 +1,170 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --paper: #ffffff;
+  --ink: #17211c;
+  --muted: #56635c;
+  --leaf: #1f6f4a;
+  --chilli: #b93222;
+  --turmeric: #f2b705;
+  --steel: #e8ecea;
+  --line: #cfd6d2;
+  --leaf-wash: #e6f3ec;
+  --chilli-wash: #fceceb;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: auto;
+  }
+
+  html.lenis,
+  html.lenis body {
+    height: auto;
+  }
+
+  .lenis.lenis-smooth {
+    scroll-behavior: auto !important;
+  }
+
+  .lenis.lenis-stopped {
+    overflow: clip;
+  }
+
+  body {
+    @apply bg-surface font-body text-on-surface antialiased;
+    overflow-x: clip;
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  ::selection {
+    background: var(--leaf-wash);
+    color: var(--ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--leaf);
+    outline-offset: 2px;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    @apply text-on-surface-variant;
+    opacity: 1;
+  }
+
+  summary {
+    list-style: none;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  dialog {
+    color: inherit;
+  }
+}
+
+@layer components {
+  .glass {
+    background-color: rgba(255, 255, 255, 0.65);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+    border: 1px solid #ffffff;
+    box-shadow: 0 10px 30px rgba(23, 33, 28, 0.08);
+  }
+
+  .field {
+    @apply min-h-[48px] w-full rounded-input border border-outline bg-surface px-md py-sm text-body-md text-on-surface transition-colors duration-state-change placeholder:text-on-surface-variant focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/25;
+  }
+
+  .field-error {
+    @apply border-error bg-error-container focus:border-error focus:ring-error/20;
+  }
+
+  .btn {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-sm rounded-input px-lg py-sm text-label-lg transition-[opacity,background-color,color,transform] duration-state-change active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:active:scale-100;
+  }
+
+  .btn-primary {
+    @apply bg-primary text-on-primary hover:opacity-90;
+  }
+
+  .btn-secondary {
+    @apply border border-outline bg-surface text-on-surface hover:bg-surface-steel;
+  }
+
+  .btn-steel {
+    @apply border border-outline bg-surface-steel text-on-surface-steel hover:bg-outline;
+  }
+
+  .btn-danger {
+    @apply border border-error bg-error-container text-error hover:bg-error hover:text-on-error;
+  }
+
+  .text-link {
+    @apply text-on-surface underline decoration-outline underline-offset-4 transition-colors duration-state-change hover:decoration-primary;
+  }
+
+  .skip-link {
+    @apply fixed left-md top-md z-[100] -translate-y-24 rounded-input bg-primary px-md py-sm text-label-lg text-on-primary transition-transform focus:translate-y-0;
+  }
+}
+
+@layer utilities {
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .text-pretty {
+    text-wrap: pretty;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tiffin-canvas-wrap {
+    touch-action: pan-y;
+  }
+}
+
+@media (pointer: coarse) {
+  .tiffin-canvas-wrap {
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
