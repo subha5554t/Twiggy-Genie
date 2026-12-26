@@ -1,0 +1,48 @@
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+
+# next
+/.next/
+/out/
+next-env.d.ts
+
+# testing
+/coverage
+/playwright-report
+/test-results
+/blob-report
+/playwright/.cache
+
+# local design references and scratch files
+design-refs/
+*.tsbuildinfo
+
+# harness / competition files (never commit)
+prompt.md
+context.md
+ROADMAP.md
+AGENTS.md
+SKILLS.md
+PROGRESS.md
+features.json
+CLAUDE.md
+.claude/
+.agents/
+.cursor/
+skills-lock.json
+.mcp.json
+
+# env
+.env*
+!.env.example
+
+# misc
+.DS_Store
+*.pem
+npm-debug.log*
+
+# dataset archive (extracted copy lives in data/dataset)
+/1797832421911-twiggy_genie_v1.zip
+*.zip
