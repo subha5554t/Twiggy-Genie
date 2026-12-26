@@ -10,63 +10,202 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  DEFAULT_PROFILE,
-  DISH_MAP,
-  createSeedOrders,
-  makeOrderItem,
-} from "@/lib/catalog";
-import { beginTurn, initialGenieState, nextId } from "@/lib/chat";
+import { DEFAULT_PROFILE } from "@/lib/catalog";
+import { nextId } from "@/lib/chat";
 import {
   ALLERGEN_LABEL,
   MAX_QTY_PER_LINE,
-  calculateTotals,
   clampQty,
-  dishIsSafe,
-  orderItemsAreSafe,
   summarizeCart,
   type CartSummary,
 } from "@/lib/policy";
-import { deriveOrderStatus, isCancellable } from "@/lib/orders";
 import type {
   Allergen,
   CartItem,
+  ChatDish,
   ChatMessage,
+  ChatTraceStep,
   City,
+  Diet,
+  Dish,
   GenieState,
   Order,
+  OrderItem,
   Preview,
   Profile,
+  SpiceLevel,
+  VegType,
 } from "@/lib/types";
 
-const STORAGE_KEY = "twiggy-genie-frontend-v2";
-const DEFAULT_CART: CartItem[] = [
-  { dishId: "demo-dosa", qty: 1 },
-  { dishId: "demo-coffee", qty: 1 },
+/** Chat transcript + dish cache mirror (per signed-in account). */
+const CHAT_STORAGE_KEY = "twiggy-genie-chat-v1";
+/** Kept for compatibility with older imports. */
+const STORAGE_KEY = CHAT_STORAGE_KEY;
+
+const CITIES: readonly City[] = [
+  "Bengaluru",
+  "Mumbai",
+  "Delhi",
+  "Hyderabad",
+  "Chennai",
+  "Pune",
 ];
 
-function blankGenieState(profile: Pick<Profile, "budget">): GenieState {
-  return {
-    query: "",
-    cap: profile.budget,
-    timeLimit: 30,
-    locality: "Indiranagar",
-    queryDiet: null,
-    extraAllergens: [],
-    messages: [],
-    status: "idle",
-    hasSearched: false,
-  };
+const SPICE_LABELS = ["Mild", "Mild", "Medium", "Medium-high", "High", "Extra spicy"];
+
+function spiceLabelFor(level: number): string {
+  const clamped = Math.max(0, Math.min(5, Math.round(level)));
+  return SPICE_LABELS[clamped] ?? "Mild";
 }
 
-interface PersistedState {
-  v: 1;
-  city: City;
-  userEmail: string | null;
-  profile: Profile;
-  cartItems: CartItem[];
-  orders: Order[];
-  genie: GenieState;
+function isCity(value: unknown): value is City {
+  return typeof value === "string" && (CITIES as readonly string[]).includes(value);
+}
+
+function isAllergen(value: unknown): value is Allergen {
+  return typeof value === "string" && value in ALLERGEN_LABEL;
+}
+
+function isDiet(value: unknown): value is Diet {
+  return value === "veg" || value === "jain" || value === "eggetarian" || value === "nonveg";
+}
+
+function asVegType(value: unknown): VegType {
+  return value === "egg" || value === "nonveg" ? value : "veg";
+}
+
+function asSpice(value: unknown): SpiceLevel {
+  const n = Number(value);
+  return (Number.isFinite(n) ? Math.max(0, Math.min(5, Math.round(n))) : 0) as SpiceLevel;
+}
+
+interface ActionResult {
+  ok: boolean;
+  code?: string;
+  reason?: string;
+}
+
+type PreviewOutcome =
+  | { ok: true; preview: Preview }
+  | { ok: false; code: string; reason: string };
+
+interface ApiProfile {
+  address: string;
+  city: string;
+  diet: string;
+  allergens: string[];
+  budget: number;
+  lat?: number;
+  lng?: number;
+}
+
+interface ApiCartLine {
+  dishId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  restaurantId: string;
+  vegType?: string;
+  jainFriendly?: boolean;
+  allergens?: string[];
+  prepMinutes?: number;
+  spiceLevel?: number;
+  rating?: number;
+  restaurantName?: string;
+  city?: string;
+}
+
+interface ApiCart {
+  userId?: string;
+  restaurantId: string | null;
+  restaurantName: string | null;
+  version: number;
+  items: ApiCartLine[];
+  subtotal: number;
+  itemCount: number;
+}
+
+interface ApiPreviewItem {
+  dishId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  vegType?: string;
+  allergens?: string[];
+  jainFriendly?: boolean;
+}
+
+interface ApiPreview {
+  confirmationId: string;
+  restaurantId: string;
+  restaurantName: string;
+  address: string;
+  city?: string;
+  etaMinutes: number;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  highValue: boolean;
+  highValueAckRequired?: boolean;
+  expiresAt: number;
+  items: ApiPreviewItem[];
+}
+
+interface ApiChatResponse {
+  content?: string;
+  fallback?: boolean;
+  error?: string;
+  dishes?: ChatDish[];
+  preview?: ApiPreview | null;
+  requiresHighValueAck?: boolean;
+  toolCalls?: string[];
+  toolTrace?: ChatTraceStep[];
+  cart?: ApiCart | null;
+}
+
+interface ApiPlaceResult {
+  orderId: string;
+  confirmationId: string;
+  status: "PLACED";
+  total: number;
+  etaMinutes: number;
+  idempotent: boolean;
+}
+
+interface ApiOrderItem {
+  dishId: string;
+  name: string;
+  qty: number;
+  unitPrice: number;
+  vegType?: string;
+  allergens?: string[];
+  jainFriendly?: boolean;
+}
+
+interface ApiOrder {
+  id: string;
+  restaurantId: string;
+  restaurantName: string;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  address: string;
+  etaMinutes: number;
+  placedAt: string;
+  cancelledAt: string | null;
+  confirmationId?: string;
+  city?: string | null;
+  status?: string;
+  items?: ApiOrderItem[];
+}
+
+interface StoredChat {
+  email: string;
+  messages: ChatMessage[];
+  cap: number;
+  queryDiet: Diet | null;
+  extraAllergens: Allergen[];
+  locality?: string;
 }
 
 interface AppContextValue {
@@ -79,55 +218,77 @@ interface AppContextValue {
   genie: GenieState;
   cartSummary: CartSummary;
   setCity: (city: City) => void;
-  saveProfile: (profile: Profile) => void;
-  login: (email: string) => void;
+  saveProfile: (profile: Profile) => Promise<ActionResult>;
+  authenticate: (
+    mode: "login" | "signup",
+    email: string,
+    password: string,
+  ) => Promise<ActionResult>;
   logout: () => void;
   addToCart: (
     dishId: string,
     qty?: number,
     options?: { replace?: boolean },
-  ) => { ok: boolean; code?: string; reason?: string };
-  setQty: (dishId: string, qty: number) => void;
-  increment: (dishId: string, delta: number) => void;
-  clearCart: () => void;
+  ) => Promise<ActionResult>;
+  setQty: (dishId: string, qty: number) => Promise<ActionResult>;
+  increment: (dishId: string, delta: number) => Promise<ActionResult>;
+  clearCart: () => Promise<void>;
   raiseCap: (cap: number) => void;
-  submitGenie: (text: string) => void;
-  askGenie: (text: string) => void;
-  createPreview: () => Preview | null;
+  submitGenie: (text: string) => Promise<void>;
+  askGenie: (text: string) => Promise<void>;
+  requestPreview: (options?: {
+    highValueAck?: boolean;
+    confirmationId?: string;
+  }) => Promise<PreviewOutcome>;
   placeOrder: (
     preview: Preview,
     acknowledged: boolean,
-  ) => { ok: boolean; order?: Order; code?: string; reason?: string };
-  cancelOrder: (orderId: string) => { ok: boolean; code?: string; reason?: string };
-  reorderOrder: (orderId: string) => { ok: boolean; code?: string; reason?: string };
+  ) => Promise<{ ok: boolean; order?: Order; code?: string; reason?: string }>;
+  cancelOrder: (orderId: string) => Promise<ActionResult>;
+  reorderOrder: (orderId: string) => Promise<ActionResult>;
+  refreshOrders: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function isCity(value: unknown): value is City {
-  return (
-    value === "Bengaluru" ||
-    value === "Mumbai" ||
-    value === "Delhi" ||
-    value === "Hyderabad" ||
-    value === "Chennai" ||
-    value === "Pune"
-  );
+function emptyCart(): ApiCart {
+  return {
+    restaurantId: null,
+    restaurantName: null,
+    version: 0,
+    items: [],
+    subtotal: 0,
+    itemCount: 0,
+  };
+}
+
+function freshGenieState(profile: Pick<Profile, "budget" | "city">): GenieState {
+  return {
+    query: "",
+    cap: profile.budget,
+    timeLimit: 30,
+    locality: profile.city,
+    queryDiet: null,
+    extraAllergens: [],
+    messages: [],
+    status: "idle",
+    hasSearched: false,
+    preview: null,
+    requiresHighValueAck: false,
+  };
 }
 
 function sanitiseProfile(value: unknown): Profile {
   if (!value || typeof value !== "object") return DEFAULT_PROFILE;
   const p = value as Partial<Profile>;
   return {
-    address: typeof p.address === "string" && p.address.trim() ? p.address : DEFAULT_PROFILE.address,
+    address:
+      typeof p.address === "string" && p.address.trim() ? p.address : DEFAULT_PROFILE.address,
     city: isCity(p.city) ? p.city : DEFAULT_PROFILE.city,
-    diet:
-      p.diet === "veg" || p.diet === "jain" || p.diet === "eggetarian" || p.diet === "nonveg"
-        ? p.diet
-        : DEFAULT_PROFILE.diet,
+    diet: isDiet(p.diet) ? p.diet : DEFAULT_PROFILE.diet,
     allergens: Array.isArray(p.allergens)
-      ? p.allergens.filter((a): a is Allergen => typeof a === "string" && a in ALLERGEN_LABEL)
-      : DEFAULT_PROFILE.allergens,
+      ? p.allergens.filter(isAllergen)
+      : [...DEFAULT_PROFILE.allergens],
     budget:
       typeof p.budget === "number" && Number.isFinite(p.budget) && p.budget >= 50
         ? Math.round(p.budget)
@@ -135,105 +296,303 @@ function sanitiseProfile(value: unknown): Profile {
   };
 }
 
-function sanitiseCart(value: unknown): CartItem[] {
-  if (!Array.isArray(value)) return DEFAULT_CART;
-  return value.flatMap((raw) => {
-    if (!raw || typeof raw !== "object") return [];
-    const item = raw as Partial<CartItem>;
-    if (typeof item.dishId !== "string" || !DISH_MAP[item.dishId]) return [];
-    const qty = clampQty(typeof item.qty === "number" ? item.qty : 0);
-    return qty > 0 ? [{ dishId: item.dishId, qty }] : [];
-  });
-}
-
-function sanitiseGenie(value: unknown): GenieState {
-  const base = initialGenieState();
-  if (!value || typeof value !== "object") return base;
-  const g = value as Partial<GenieState>;
-  if (!Array.isArray(g.messages) || g.messages.length === 0) return base;
-  const messages = g.messages.filter(
-    (m): m is ChatMessage =>
-      !!m &&
-      typeof m === "object" &&
-      typeof (m as ChatMessage).id === "string" &&
-      ((m as ChatMessage).role === "user" || (m as ChatMessage).role === "assistant") &&
-      typeof (m as ChatMessage).text === "string",
-  );
-  if (messages.length === 0) return base;
+function sanitiseChatDish(raw: unknown): ChatDish | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Partial<ChatDish>;
+  if (typeof d.id !== "string" || typeof d.name !== "string") return null;
+  if (typeof d.restaurantId !== "string") return null;
   return {
-    ...base,
-    query: typeof g.query === "string" ? g.query : base.query,
-    cap: typeof g.cap === "number" && g.cap >= 50 ? Math.round(g.cap) : base.cap,
-    timeLimit: typeof g.timeLimit === "number" && g.timeLimit >= 5 ? Math.round(g.timeLimit) : base.timeLimit,
-    locality: typeof g.locality === "string" ? g.locality : base.locality,
-    queryDiet:
-      g.queryDiet === "veg" ||
-      g.queryDiet === "jain" ||
-      g.queryDiet === "eggetarian" ||
-      g.queryDiet === "nonveg" ||
-      g.queryDiet === null
-        ? g.queryDiet
-        : base.queryDiet,
-    extraAllergens: Array.isArray(g.extraAllergens)
-      ? g.extraAllergens.filter((a): a is Allergen => typeof a === "string" && a in ALLERGEN_LABEL)
-      : base.extraAllergens,
-    messages,
-    status: "idle",
-    hasSearched: g.hasSearched !== false,
+    id: d.id,
+    name: d.name,
+    restaurantId: d.restaurantId,
+    restaurantName: typeof d.restaurantName === "string" ? d.restaurantName : "Restaurant",
+    area: typeof d.area === "string" ? d.area : "",
+    city: typeof d.city === "string" ? d.city : "",
+    cuisine: typeof d.cuisine === "string" ? d.cuisine : "",
+    price: Number(d.price) || 0,
+    etaMinutes: Number(d.etaMinutes) || 20,
+    spice: Number(d.spice) || 0,
+    spiceLabel: typeof d.spiceLabel === "string" ? d.spiceLabel : "Mild",
+    vegType: asVegType(d.vegType),
+    jainFriendly: Boolean(d.jainFriendly),
+    allergens: Array.isArray(d.allergens)
+      ? d.allergens.filter((a): a is string => typeof a === "string")
+      : [],
+    rating: Number(d.rating) || 0,
+    tags: Array.isArray(d.tags) ? d.tags.filter((t): t is string => typeof t === "string") : [],
   };
 }
 
-function readPersisted(): Partial<PersistedState> | null {
-  if (typeof window === "undefined") return null;
+function sanitiseDishes(raw: unknown): ChatDish[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map(sanitiseChatDish).filter((d): d is ChatDish => d !== null);
+}
+
+function isTraceStep(raw: unknown): raw is ChatTraceStep {
+  if (!raw || typeof raw !== "object") return false;
+  const t = raw as Partial<ChatTraceStep>;
+  return typeof t.tool === "string" && typeof t.summary === "string";
+}
+
+function isChatMessage(raw: unknown): raw is ChatMessage {
+  if (!raw || typeof raw !== "object") return false;
+  const m = raw as Partial<ChatMessage>;
+  return (
+    typeof m.id === "string" &&
+    (m.role === "user" || m.role === "assistant") &&
+    typeof m.text === "string"
+  );
+}
+
+function readStoredChat(
+  email: string,
+  base: GenieState,
+): { genie: GenieState; dishes: ChatDish[] } {
+  if (typeof window === "undefined" || !email) return { genie: base, dishes: [] };
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    if (!parsed || parsed.v !== 1) return null;
-    return parsed;
+    const raw = window.localStorage.getItem(CHAT_STORAGE_KEY);
+    if (!raw) return { genie: base, dishes: [] };
+    const parsed = JSON.parse(raw) as Partial<StoredChat>;
+    if (!parsed || parsed.email !== email || !Array.isArray(parsed.messages)) {
+      return { genie: base, dishes: [] };
+    }
+    const messages = parsed.messages
+      .filter(isChatMessage)
+      .slice(-40)
+      .map((m) => ({
+        ...m,
+        dishes: m.dishes ? sanitiseDishes(m.dishes) : undefined,
+      }));
+    const dishes: ChatDish[] = [];
+    for (const m of messages) {
+      if (m.dishes) dishes.push(...m.dishes);
+    }
+    return {
+      genie: {
+        ...base,
+        messages,
+        cap:
+          typeof parsed.cap === "number" && parsed.cap >= 50
+            ? Math.min(100_000, Math.round(parsed.cap))
+            : base.cap,
+        queryDiet: isDiet(parsed.queryDiet) ? parsed.queryDiet : null,
+        extraAllergens: Array.isArray(parsed.extraAllergens)
+          ? parsed.extraAllergens.filter(isAllergen)
+          : [],
+        locality:
+          typeof parsed.locality === "string" && parsed.locality
+            ? parsed.locality
+            : base.locality,
+        hasSearched: messages.length > 0,
+        status: "idle",
+        preview: null,
+        requiresHighValueAck: false,
+      },
+      dishes,
+    };
   } catch {
-    return null;
+    return { genie: base, dishes: [] };
   }
 }
 
-function makeUuid(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `conf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+export function dishFromChat(d: ChatDish): Dish {
+  const spice = asSpice(d.spice);
+  return {
+    id: d.id,
+    name: d.name,
+    restaurantId: d.restaurantId,
+    restaurantName: d.restaurantName || "Restaurant",
+    area: d.area || d.city || "Bengaluru",
+    city: isCity(d.city) ? d.city : "Bengaluru",
+    cuisine: d.cuisine ?? "",
+    price: Number(d.price) || 0,
+    etaMinutes: Number(d.etaMinutes) || 20,
+    spice,
+    spiceLabel: d.spiceLabel || spiceLabelFor(spice),
+    vegType: asVegType(d.vegType),
+    jainFriendly: Boolean(d.jainFriendly),
+    allergens: Array.isArray(d.allergens) ? d.allergens.filter(isAllergen) : [],
+    rating: Number(d.rating) || 0,
+    tags: Array.isArray(d.tags) ? d.tags : [],
+  };
 }
 
-/** Thin wrapper around fetch that includes session cookie and parses JSON. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function apiRequest(path: string, options: RequestInit = {}): Promise<any> {
+function dishFromCartLine(line: ApiCartLine): Dish {
+  const spice = asSpice(line.spiceLevel);
+  return {
+    id: line.dishId,
+    name: line.name,
+    restaurantId: line.restaurantId,
+    restaurantName: line.restaurantName ?? "Restaurant",
+    area: line.city ?? "",
+    city: isCity(line.city) ? line.city : "Bengaluru",
+    cuisine: "",
+    price: Number(line.unitPrice) || 0,
+    etaMinutes: (Number(line.prepMinutes) || 15) + 15,
+    spice,
+    spiceLabel: spiceLabelFor(spice),
+    vegType: asVegType(line.vegType),
+    jainFriendly: Boolean(line.jainFriendly),
+    allergens: Array.isArray(line.allergens) ? line.allergens.filter(isAllergen) : [],
+    rating: Number(line.rating) || 0,
+    tags: [],
+  };
+}
+
+function toUiPreview(p: ApiPreview, fallbackCity: City): Preview {
+  return {
+    id: p.confirmationId,
+    expiresAt: Number(p.expiresAt),
+    restaurantId: p.restaurantId,
+    restaurantName: p.restaurantName,
+    area: isCity(p.city) ? p.city : fallbackCity,
+    items: (p.items ?? []).map((item) => ({
+      dishId: item.dishId,
+      name: item.name,
+      qty: item.qty,
+      unitPrice: Number(item.unitPrice),
+      vegType: asVegType(item.vegType),
+      allergens: Array.isArray(item.allergens) ? item.allergens.filter(isAllergen) : [],
+      jainFriendly: Boolean(item.jainFriendly),
+    })),
+    subtotal: Number(p.subtotal),
+    deliveryFee: Number(p.deliveryFee),
+    total: Number(p.total),
+    address: p.address,
+    etaMinutes: Number(p.etaMinutes),
+    highValue: Boolean(p.highValue),
+  };
+}
+
+function mapApiOrder(o: ApiOrder, fallbackCity: City): Order {
+  const placedAt = Date.parse(o.placedAt) || Date.now();
+  const city: City = isCity(o.city) ? o.city : fallbackCity;
+  const etaMinutes = Number(o.etaMinutes) || 0;
+  const items: OrderItem[] = (o.items ?? []).map((item) => ({
+    dishId: item.dishId,
+    name: item.name,
+    qty: Number(item.qty),
+    unitPrice: Number(item.unitPrice),
+    vegType: asVegType(item.vegType),
+    allergens: Array.isArray(item.allergens) ? item.allergens.filter(isAllergen) : [],
+    jainFriendly: Boolean(item.jainFriendly),
+  }));
+  return {
+    id: o.id,
+    restaurantId: o.restaurantId,
+    restaurantName: o.restaurantName,
+    area: city,
+    city,
+    items,
+    subtotal: Number(o.subtotal),
+    deliveryFee: Number(o.deliveryFee),
+    total: Number(o.total),
+    address: o.address,
+    etaMinutes,
+    placedAt,
+    expectedAt: placedAt + etaMinutes * 60_000,
+    cancelledAt: o.cancelledAt ? Date.parse(o.cancelledAt) || undefined : undefined,
+  };
+}
+
+class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Thin wrapper around fetch that sends the session cookie and parses JSON errors. */
+async function apiRequest<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...options,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
-      ...options.headers,
+      ...(options.headers ?? {}),
     },
   });
-  if (!res.ok) {
-    let errorMsg = `Request failed: ${res.status}`;
-    try {
-      const body = await res.json();
-      if (body.error) errorMsg = body.error;
-    } catch {
-      // ignore parse errors
-    }
-    throw new Error(errorMsg);
-  }
   const text = await res.text();
-  if (!text) return null;
-  return JSON.parse(text);
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!res.ok) {
+    const message =
+      parsed && typeof parsed === "object" && "error" in parsed && typeof (parsed as { error: unknown }).error === "string"
+        ? (parsed as { error: string }).error
+        : `Request failed (${res.status})`;
+    throw new ApiError(message, res.status);
+  }
+  return parsed as T;
 }
 
-/** Fire-and-forget API sync (no await, no UI blocking). */
-function apiSync(path: string, options: RequestInit = {}): void {
-  apiRequest(path, options).catch(() => {
-    // Background sync failures don't affect UI
-  });
+function errMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+/** Turn server error codes and messages into short user-facing copy. */
+function friendlyError(message: string): { code?: string; reason: string } {
+  const m = message || "";
+  if (m.includes("HIGH_VALUE_ACK_REQUIRED")) {
+    return {
+      code: "HIGH_VALUE_ACK_REQUIRED",
+      reason: "This order is above ₹2,000. Tick the confirmation box before placing it.",
+    };
+  }
+  if (m.includes("RESTAURANT_CLOSED")) {
+    return {
+      code: "RESTAURANT_CLOSED",
+      reason: "That kitchen is closed right now. Choose another open restaurant.",
+    };
+  }
+  if (m.includes("CONFIRMATION_EXPIRED")) {
+    return {
+      code: "CONFIRMATION_EXPIRED",
+      reason: "This price and delivery window has expired. Refresh the quote to try again.",
+    };
+  }
+  if (m.includes("CART_CHANGED")) {
+    return {
+      code: "CART_CHANGED",
+      reason: "Your tiffin changed after this preview was made. Refresh the quote to try again.",
+    };
+  }
+  if (m.includes("already used") || m.includes("Confirmation already used")) {
+    return {
+      code: "CONFIRMATION_USED",
+      reason: "This confirmation was already used to place an order.",
+    };
+  }
+  if (m.includes("CART_EMPTY")) {
+    return { code: "CART_EMPTY", reason: "Your tiffin is empty." };
+  }
+  if (m.includes("POLICY_BLOCKED")) {
+    return { code: "POLICY_BLOCKED", reason: m.replace(/^POLICY_BLOCKED:\s*/, "") };
+  }
+  if (m.includes("Cart already contains")) {
+    return {
+      code: "CART_OTHER_RESTAURANT",
+      reason: "Your tiffin already has dishes from another kitchen.",
+    };
+  }
+  if (m.includes("not allowed") || m.includes("allergen list") || m.includes("Dish not found")) {
+    return { code: "POLICY_BLOCKED", reason: m };
+  }
+  if (/unauthorized/i.test(m)) {
+    return { code: "UNAUTHORIZED", reason: "Please log in to continue." };
+  }
+  if (/belongs to another user|not found/i.test(m)) {
+    return { code: "NOT_FOUND", reason: m };
+  }
+  return { reason: m || "Something went wrong. Please try again." };
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -241,345 +600,481 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [city, setCityState] = useState<City>(DEFAULT_PROFILE.city);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE);
-  const [cartItems, setCartItems] = useState<CartItem[]>(DEFAULT_CART);
+  const [cart, setCart] = useState<ApiCart>(() => emptyCart());
   const [orders, setOrders] = useState<Order[]>([]);
-  const [genie, setGenie] = useState<GenieState>(initialGenieState);
-  const searchTimer = useRef<number | null>(null);
-  const turnCounter = useRef(0);
-  const placedPreviews = useRef(new Map<string, Order>());
+  const [genie, setGenie] = useState<GenieState>(() => freshGenieState(DEFAULT_PROFILE));
 
-  // Sync local state to backend APIs in the background (fire and forget).
-  useEffect(() => {
-    if (!hydrated) return;
+  const dishCacheRef = useRef<Map<string, Dish>>(new Map());
+  const cartRef = useRef<ApiCart>(cart);
+  const cartQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const genieRef = useRef<GenieState>(genie);
+  const chatInFlightRef = useRef(false);
+  const sessionEpochRef = useRef(0);
 
-    (async () => {
-      try {
-        const me = await apiRequest("/api/auth/me");
-        if (me?.profile) {
-          setProfile(me.profile);
-          setCityState(me.profile.city);
-        }
-      } catch {
-        // Not authenticated; keep local defaults
-      }
-    })();
+  const commitGenie = useCallback((next: GenieState) => {
+    genieRef.current = next;
+    setGenie(next);
+  }, []);
 
-    (async () => {
-      try {
-        const cart = await apiRequest("/api/cart");
-        if (cart?.items) {
-          setCartItems(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            cart.items.map((i: any) => ({ dishId: i.dishId, qty: i.qty })),
-          );
-        }
-      } catch {
-        // Keep local cart
-      }
-    })();
+  const updateGenie = useCallback((updater: (current: GenieState) => GenieState) => {
+    const next = updater(genieRef.current);
+    genieRef.current = next;
+    setGenie(next);
+  }, []);
 
-    (async () => {
-      try {
-        const ords = await apiRequest("/api/orders");
-        if (ords?.orders) {
-          setOrders(ords.orders);
-        }
-      } catch {
-        // Keep local orders
-      }
-    })();
-  }, [hydrated]);
-
-  // Persist to localStorage as cache fallback
-  useEffect(() => {
-    if (!hydrated) return;
-    const payload: PersistedState = {
-      v: 1,
-      city,
-      userEmail,
-      profile,
-      cartItems,
-      orders,
-      genie: { ...genie, status: "idle" },
-    };
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Storage unavailable; app still works in memory
+  const applyCart = useCallback((next: ApiCart | null | undefined) => {
+    const safe: ApiCart =
+      next && Array.isArray(next.items)
+        ? { ...emptyCart(), ...next, items: next.items }
+        : emptyCart();
+    for (const line of safe.items) {
+      dishCacheRef.current.set(line.dishId, dishFromCartLine(line));
     }
-  }, [hydrated, city, userEmail, profile, cartItems, orders, genie]);
+    cartRef.current = safe;
+    setCart(safe);
+  }, []);
 
-  // One-time hydration from localStorage after mount.
-  /* eslint-disable react-hooks/set-state-in-effect */
-  useEffect(() => {
-    const saved = readPersisted();
-    const now = Date.now();
-    if (saved) {
-      if (isCity(saved.city)) setCityState(saved.city);
-      if (typeof saved.userEmail === "string" || saved.userEmail === null) {
-        setUserEmail(saved.userEmail ?? null);
-      }
-      const loadedProfile = sanitiseProfile(saved.profile);
-      setProfile(loadedProfile);
-      if (!saved.city && loadedProfile.city) setCityState(loadedProfile.city);
-      setCartItems(sanitiseCart(saved.cartItems));
-      setOrders(
-        Array.isArray(saved.orders) && saved.orders.length > 0
-          ? saved.orders.filter((order) => order && typeof order.id === "string")
-          : createSeedOrders(now),
+  const enqueueCart = useCallback(<T,>(task: () => Promise<T>): Promise<T> => {
+    const run = cartQueueRef.current.then(task, task);
+    cartQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }, []);
+
+  /** Load the signed-in user's profile, cart, orders and stored chat transcript. */
+  const applyAccount = useCallback(
+    async (knownEmail?: string) => {
+      const me = await apiRequest<{ userId: string; email?: string; profile: ApiProfile }>(
+        "/api/auth/me",
       );
-      setGenie(sanitiseGenie(saved.genie));
-    } else {
-      setOrders(createSeedOrders(now));
-    }
-    setHydrated(true);
-  }, []);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
-  useEffect(() => {
-    return () => {
-      if (searchTimer.current !== null) {
-        window.clearTimeout(searchTimer.current);
+      const email = (me.email ?? knownEmail ?? "").trim().toLowerCase();
+      const cleanProfile = sanitiseProfile(me.profile);
+      const [cartRes, ordersRes] = await Promise.all([
+        apiRequest<ApiCart>("/api/cart").catch(() => emptyCart()),
+        apiRequest<{ orders: ApiOrder[] }>("/api/orders").catch(() => ({ orders: [] })),
+      ]);
+      const base = freshGenieState(cleanProfile);
+      const stored = readStoredChat(email, base);
+      for (const d of stored.dishes) {
+        dishCacheRef.current.set(d.id, dishFromChat(d));
       }
-    };
-  }, []);
+      applyCart(cartRes);
+      setOrders((ordersRes.orders ?? []).map((o) => mapApiOrder(o, cleanProfile.city)));
+      setProfile(cleanProfile);
+      setCityState(cleanProfile.city);
+      setUserEmail(email || null);
+      commitGenie(stored.genie);
+    },
+    [applyCart, commitGenie],
+  );
 
-  const cartSummary = useMemo(
-    () =>
-      summarizeCart(cartItems, profile, {
+  // Boot: restore the session from the server (cookie) or start as a guest.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        await applyAccount();
+      } catch {
+        if (cancelled) return;
+        applyCart(emptyCart());
+        setOrders([]);
+        setProfile(DEFAULT_PROFILE);
+        setCityState(DEFAULT_PROFILE.city);
+        setUserEmail(null);
+        commitGenie(freshGenieState(DEFAULT_PROFILE));
+      }
+      if (!cancelled) setHydrated(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyAccount, applyCart, commitGenie]);
+
+  // Persist the chat transcript per account so a refresh keeps the conversation.
+  useEffect(() => {
+    if (!hydrated || !userEmail) return;
+    try {
+      const payload: StoredChat = {
+        email: userEmail,
+        messages: genie.messages.slice(-40),
         cap: genie.cap,
         queryDiet: genie.queryDiet,
         extraAllergens: genie.extraAllergens,
-      }),
-    [cartItems, profile, genie.cap, genie.queryDiet, genie.extraAllergens],
+        locality: genie.locality,
+      };
+      window.localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Storage unavailable; the in-memory conversation still works.
+    }
+  }, [
+    hydrated,
+    userEmail,
+    genie.messages,
+    genie.cap,
+    genie.queryDiet,
+    genie.extraAllergens,
+    genie.locality,
+  ]);
+
+  const cartItems = useMemo<CartItem[]>(
+    () => cart.items.map((line) => ({ dishId: line.dishId, qty: line.qty })),
+    [cart],
   );
 
-  const setCity = useCallback((nextCity: City) => {
-    setCityState(nextCity);
-    setProfile((current) => ({ ...current, city: nextCity }));
-    apiSync("/api/profile", {
-      method: "PUT",
-      body: JSON.stringify({ city: nextCity }),
-    });
-  }, []);
-
-  const saveProfile = useCallback((next: Profile) => {
-    setProfile(next);
-    setCityState(next.city);
-    apiSync("/api/profile", {
-      method: "PUT",
-      body: JSON.stringify({
-        address: next.address,
-        city: next.city,
-        diet: next.diet,
-        allergens: next.allergens,
-        budget: next.budget,
-      }),
-    });
-  }, []);
-
-  const login = useCallback((email: string) => {
-    setUserEmail(email.trim().toLowerCase());
-  }, []);
-
-  const logout = useCallback(() => {
-    setUserEmail(null);
-    setProfile(DEFAULT_PROFILE);
-    setCartItems([]);
-    setOrders([]);
-    setGenie(initialGenieState);
-    apiSync("/api/auth/logout", { method: "POST" });
-  }, []);
-
-  const addToCart = useCallback<AppContextValue["addToCart"]>(
-    (dishId, qty = 1, options = {}) => {
-      const dish = DISH_MAP[dishId];
-      if (!dish) return { ok: false, code: "NOT_FOUND", reason: "That dish is no longer available." };
-      if (!dishIsSafe(dish, {
-        profile,
+  const cartSummary = useMemo<CartSummary>(() => {
+    const dishes = new Map<string, Dish>();
+    for (const line of cart.items) dishes.set(line.dishId, dishFromCartLine(line));
+    return summarizeCart(
+      cart.items.map((line) => ({ dishId: line.dishId, qty: line.qty })),
+      profile,
+      {
+        cap: genie.cap,
         queryDiet: genie.queryDiet,
         extraAllergens: genie.extraAllergens,
-      })) {
-        return {
-          ok: false,
-          code: "DIET_OR_ALLERGEN",
-          reason: "That dish conflicts with your diet or allergen rules.",
-        };
-      }
-      const existingRestaurant = cartItems[0] ? DISH_MAP[cartItems[0].dishId]?.restaurantId : null;
-      if (existingRestaurant && existingRestaurant !== dish.restaurantId && !options.replace) {
-        return {
-          ok: false,
-          code: "CART_OTHER_RESTAURANT",
-          reason: "Your tiffin already has dishes from another kitchen.",
-        };
-      }
-      const amount = Math.max(1, Math.trunc(qty));
-      setCartItems((current) => {
-        if (options.replace || current.length === 0 || existingRestaurant !== dish.restaurantId) {
-          return [{ dishId, qty: clampQty(amount) || 1 }];
-        }
-        const existing = current.find((item) => item.dishId === dishId);
-        if (existing) {
-          return current.map((item) =>
-            item.dishId === dishId
-              ? { ...item, qty: clampQty(item.qty + amount) || 1 }
-              : item,
-          );
-        }
-        return [...current, { dishId, qty: clampQty(amount) || 1 }];
-      });
+      },
+      (dishId) => dishes.get(dishId),
+    );
+  }, [cart, profile, genie.cap, genie.queryDiet, genie.extraAllergens]);
 
-      // Background API sync
-      apiSync("/api/cart", {
-        method: "POST",
-        body: JSON.stringify({
-          restaurantId: dish.restaurantId,
-          items: { [dishId]: amount },
-          replace: options.replace,
-        }),
-      });
-
-      return { ok: true };
+  const setCity = useCallback(
+    (nextCity: City) => {
+      setCityState(nextCity);
+      setProfile((current) => ({ ...current, city: nextCity }));
+      updateGenie((current) => ({ ...current, locality: nextCity }));
+      if (!userEmail) return;
+      const epoch = sessionEpochRef.current;
+      void apiRequest<{ profile: ApiProfile }>("/api/profile", {
+        method: "PUT",
+        body: JSON.stringify({ city: nextCity }),
+      })
+        .then((res) => {
+          if (epoch === sessionEpochRef.current && res?.profile) {
+            setProfile(sanitiseProfile(res.profile));
+          }
+        })
+        .catch(() => undefined);
     },
-    [cartItems, genie.extraAllergens, genie.queryDiet, profile],
+    [updateGenie, userEmail],
   );
 
-  const setQty = useCallback((dishId: string, qty: number) => {
-    setCartItems((current) =>
-      current.flatMap((item) => {
-        if (item.dishId !== dishId) return [item];
-        const next = clampQty(qty);
-        return next > 0 ? [{ ...item, qty: next }] : [];
-      }),
-    );
-    const existing = cartItems.find((item) => item.dishId === dishId);
-    apiSync("/api/cart", {
-      method: "POST",
-      body: JSON.stringify({
-        restaurantId: existing ? DISH_MAP[existing.dishId]?.restaurantId : "",
-        items: { [dishId]: clampQty(qty) },
-      }),
-    });
-  }, [cartItems]);
-
-  const increment = useCallback((dishId: string, delta: number) => {
-    setCartItems((current) => {
-      const existing = current.find((item) => item.dishId === dishId);
-      if (!existing) return current;
-      const next = clampQty(existing.qty + delta);
-      return current.flatMap((item) =>
-        item.dishId === dishId ? (next > 0 ? [{ ...item, qty: next }] : []) : [item],
-      );
-    });
-    const existingItem = cartItems.find((item) => item.dishId === dishId);
-    apiSync("/api/cart", {
-      method: "POST",
-      body: JSON.stringify({
-        restaurantId: existingItem ? DISH_MAP[existingItem.dishId]?.restaurantId : "",
-        items: { [dishId]: existingItem ? clampQty(existingItem.qty + delta) : 0 },
-      }),
-    });
-  }, [cartItems]);
-
-  const clearCart = useCallback(() => {
-    setCartItems([]);
-    apiSync("/api/cart", { method: "DELETE" });
-  }, []);
-
-  const raiseCap = useCallback((cap: number) => {
-    const next = Math.min(100_000, Math.max(50, Math.round(cap)));
-    setGenie((current) => ({ ...current, cap: next }));
-  }, []);
-
-  const runTurn = useCallback(
-    (base: GenieState, text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed) return;
-      if (searchTimer.current !== null) {
-        window.clearTimeout(searchTimer.current);
-        searchTimer.current = null;
+  const saveProfile = useCallback<AppContextValue["saveProfile"]>(
+    async (next) => {
+      if (!userEmail) {
+        return { ok: false, code: "UNAUTHORIZED", reason: "Please log in to save your preferences." };
       }
-      turnCounter.current += 1;
-      const seed = `${Date.now().toString(36)}-${turnCounter.current}`;
-      const { state: afterBegin, assistant } = beginTurn(base, trimmed, profile, seed, cartItems);
-      if (!assistant) {
-        setGenie({ ...afterBegin, status: "idle" });
-        return;
-      }
-
-      if (assistant.cartUpdate) {
-        setQty(assistant.cartUpdate.dishId, assistant.cartUpdate.qty);
-      }
-
-      const isSearchReply = assistant.results !== undefined || assistant.fallback !== undefined;
-      if (!isSearchReply) {
-        setGenie({
-          ...afterBegin,
-          status: "idle",
-          messages: [...afterBegin.messages, assistant],
+      try {
+        const res = await apiRequest<{ userId: string; profile: ApiProfile }>("/api/profile", {
+          method: "PUT",
+          body: JSON.stringify({
+            address: next.address,
+            city: next.city,
+            diet: next.diet,
+            allergens: next.allergens,
+            budget: next.budget,
+          }),
         });
-        return;
+        const clean = sanitiseProfile(res.profile ?? next);
+        setProfile(clean);
+        setCityState(clean.city);
+        updateGenie((current) => ({ ...current, locality: clean.city }));
+        return { ok: true };
+      } catch (e) {
+        const f = friendlyError(errMessage(e));
+        return { ok: false, code: f.code, reason: f.reason };
       }
+    },
+    [updateGenie, userEmail],
+  );
 
-      setGenie({ ...afterBegin, status: "searching" });
-      searchTimer.current = window.setTimeout(() => {
-        setGenie((current) => ({
+  const authenticate = useCallback<AppContextValue["authenticate"]>(
+    async (mode, email, password) => {
+      try {
+        const res = await apiRequest<{ userId: string; email: string }>(
+          mode === "signup" ? "/api/auth/signup" : "/api/auth/login",
+          {
+            method: "POST",
+            body: JSON.stringify({ email: email.trim().toLowerCase(), password }),
+          },
+        );
+        sessionEpochRef.current += 1;
+        chatInFlightRef.current = false;
+        await applyAccount(res.email);
+        return { ok: true };
+      } catch (e) {
+        const f = friendlyError(errMessage(e));
+        return { ok: false, code: f.code, reason: f.reason };
+      }
+    },
+    [applyAccount],
+  );
+
+  const logout = useCallback(() => {
+    sessionEpochRef.current += 1;
+    chatInFlightRef.current = false;
+    dishCacheRef.current.clear();
+    setUserEmail(null);
+    setProfile(DEFAULT_PROFILE);
+    setCityState(DEFAULT_PROFILE.city);
+    applyCart(emptyCart());
+    setOrders([]);
+    commitGenie(freshGenieState(DEFAULT_PROFILE));
+    void apiRequest("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+  }, [applyCart, commitGenie]);
+
+  const addToCart = useCallback<AppContextValue["addToCart"]>(
+    (dishId, qty = 1, options = {}) =>
+      enqueueCart(async () => {
+        const dish = dishCacheRef.current.get(dishId);
+        if (!dish) {
+          return { ok: false, code: "NOT_FOUND", reason: "That dish is no longer available." };
+        }
+        const current = cartRef.current;
+        if (
+          current.restaurantId &&
+          current.restaurantId !== dish.restaurantId &&
+          !options.replace
+        ) {
+          return {
+            ok: false,
+            code: "CART_OTHER_RESTAURANT",
+            reason: "Your tiffin already has dishes from another kitchen.",
+          };
+        }
+        const existingQty = options.replace
+          ? 0
+          : (current.items.find((line) => line.dishId === dishId)?.qty ?? 0);
+        const addQty = Math.max(1, Math.trunc(Number.isFinite(qty) ? qty : 1));
+        const targetQty = Math.min(MAX_QTY_PER_LINE, existingQty + addQty);
+        try {
+          const next = await apiRequest<ApiCart>("/api/cart", {
+            method: "POST",
+            body: JSON.stringify({
+              restaurantId: dish.restaurantId,
+              items: { [dishId]: targetQty },
+              replace: options.replace === true,
+            }),
+          });
+          applyCart(next);
+          return { ok: true };
+        } catch (e) {
+          const f = friendlyError(errMessage(e));
+          return { ok: false, code: f.code, reason: f.reason };
+        }
+      }),
+    [applyCart, enqueueCart],
+  );
+
+  const setQty = useCallback<AppContextValue["setQty"]>(
+    (dishId, qty) =>
+      enqueueCart(async () => {
+        const current = cartRef.current;
+        const line = current.items.find((item) => item.dishId === dishId);
+        if (!line || !current.restaurantId) {
+          return { ok: false, code: "NOT_FOUND", reason: "That dish is not in your tiffin." };
+        }
+        try {
+          const next = await apiRequest<ApiCart>("/api/cart", {
+            method: "POST",
+            body: JSON.stringify({
+              restaurantId: current.restaurantId,
+              items: { [dishId]: clampQty(qty) },
+            }),
+          });
+          applyCart(next);
+          return { ok: true };
+        } catch (e) {
+          const f = friendlyError(errMessage(e));
+          return { ok: false, code: f.code, reason: f.reason };
+        }
+      }),
+    [applyCart, enqueueCart],
+  );
+
+  const increment = useCallback<AppContextValue["increment"]>(
+    (dishId, delta) =>
+      enqueueCart(async () => {
+        const current = cartRef.current;
+        const line = current.items.find((item) => item.dishId === dishId);
+        if (!line || !current.restaurantId) {
+          return { ok: false, code: "NOT_FOUND", reason: "That dish is not in your tiffin." };
+        }
+        const nextQty = clampQty(line.qty + delta);
+        try {
+          const next = await apiRequest<ApiCart>("/api/cart", {
+            method: "POST",
+            body: JSON.stringify({
+              restaurantId: current.restaurantId,
+              items: { [dishId]: nextQty },
+            }),
+          });
+          applyCart(next);
+          return { ok: true };
+        } catch (e) {
+          const f = friendlyError(errMessage(e));
+          return { ok: false, code: f.code, reason: f.reason };
+        }
+      }),
+    [applyCart, enqueueCart],
+  );
+
+  const clearCart = useCallback(async () => {
+    await enqueueCart(async () => {
+      try {
+        await apiRequest("/api/cart", { method: "DELETE" });
+      } catch {
+        // Clearing locally still reflects the user's intent; server re-checks at preview.
+      }
+      applyCart(emptyCart());
+    });
+  }, [applyCart, enqueueCart]);
+
+  const raiseCap = useCallback(
+    (cap: number) => {
+      const next = Math.min(100_000, Math.max(50, Math.round(cap)));
+      updateGenie((current) => ({ ...current, cap: next }));
+    },
+    [updateGenie],
+  );
+
+  const runChatTurn = useCallback(
+    async (base: GenieState, text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || !userEmail) return;
+      if (chatInFlightRef.current) return;
+      chatInFlightRef.current = true;
+      const epoch = sessionEpochRef.current;
+      const userMsg: ChatMessage = { id: nextId("user"), role: "user", text: trimmed };
+      const history = [
+        ...base.messages.map((m) => ({ role: m.role, content: m.text })),
+        { role: "user" as const, content: trimmed },
+      ].slice(-16);
+      commitGenie({
+        ...base,
+        query: trimmed,
+        messages: [...base.messages, userMsg],
+        status: "searching",
+        hasSearched: true,
+        preview: null,
+        requiresHighValueAck: false,
+      });
+
+      try {
+        const res = await apiRequest<ApiChatResponse>("/api/chat", {
+          method: "POST",
+          body: JSON.stringify({ messages: history }),
+        });
+        if (epoch !== sessionEpochRef.current) return;
+
+        const dishes = sanitiseDishes(res.dishes);
+        for (const d of dishes) {
+          dishCacheRef.current.set(d.id, dishFromChat(d));
+        }
+        const trace = Array.isArray(res.toolTrace) ? res.toolTrace.filter(isTraceStep) : [];
+        const steps = trace.map(
+          (t) => `${t.tool}: ${t.summary}${t.ok ? "" : " (blocked)"}`,
+        );
+        const toolNames = Array.from(new Set(trace.map((t) => t.tool)));
+        const stepCount = res.toolCalls?.length ?? trace.length;
+        const stepsLabel =
+          steps.length > 0
+            ? `${stepCount} tool step${stepCount === 1 ? "" : "s"}: ${toolNames.join(" → ")}`
+            : undefined;
+        const preview = res.preview ? toUiPreview(res.preview, profile.city) : null;
+        if (res.cart) applyCart(res.cart);
+
+        const assistant: ChatMessage = {
+          id: nextId("assistant"),
+          role: "assistant",
+          text:
+            typeof res.content === "string" && res.content.trim()
+              ? res.content
+              : "I've updated your tiffin.",
+          stepsLabel,
+          steps: steps.length > 0 ? steps : undefined,
+          dishes,
+          trace: trace.length > 0 ? trace : undefined,
+          note: res.fallback ? "Rule-based reply (AI model unavailable)" : undefined,
+        };
+        updateGenie((current) => ({
+          ...current,
+          status: "idle",
+          messages: [...current.messages, assistant],
+          preview,
+          requiresHighValueAck: Boolean(res.requiresHighValueAck),
+        }));
+      } catch (e) {
+        if (epoch !== sessionEpochRef.current) return;
+        const f = friendlyError(errMessage(e));
+        const assistant: ChatMessage = {
+          id: nextId("assistant"),
+          role: "assistant",
+          text: `I couldn't finish that request: ${f.reason} Your tiffin is unchanged — please try again.`,
+        };
+        updateGenie((current) => ({
           ...current,
           status: "idle",
           messages: [...current.messages, assistant],
         }));
-        searchTimer.current = null;
-      }, 420);
+      } finally {
+        if (epoch === sessionEpochRef.current) chatInFlightRef.current = false;
+      }
     },
-    [cartItems, profile, setQty],
+    [applyCart, commitGenie, profile.city, updateGenie, userEmail],
   );
 
-  const submitGenie = useCallback(
-    (text: string) => {
-      if (!text.trim() || genie.status === "searching") return;
-      runTurn(genie, text);
+  const submitGenie = useCallback<AppContextValue["submitGenie"]>(
+    async (text) => {
+      if (!text.trim() || genieRef.current.status === "searching") return;
+      await runChatTurn(genieRef.current, text);
     },
-    [genie, runTurn],
+    [runChatTurn],
   );
 
-  const askGenie = useCallback(
-    (text: string) => {
+  const askGenie = useCallback<AppContextValue["askGenie"]>(
+    async (text) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
-      runTurn(blankGenieState(profile), trimmed);
+      if (!trimmed || chatInFlightRef.current || genieRef.current.status === "searching") return;
+      await runChatTurn(
+        freshGenieState({ budget: profile.budget, city: profile.city }),
+        trimmed,
+      );
     },
-    [profile, runTurn],
+    [profile.budget, profile.city, runChatTurn],
   );
 
-  const createPreview = useCallback((): Preview | null => {
-    const summary = cartSummary;
-    if (summary.count === 0 || summary.hasBlockedItems || summary.overCap || !summary.restaurantId) {
-      return null;
+  const requestPreview = useCallback<AppContextValue["requestPreview"]>(
+    async (options = {}) => {
+      try {
+        const res = await apiRequest<ApiPreview>("/api/preview", {
+          method: "POST",
+          body: JSON.stringify({
+            confirmationId: options.confirmationId,
+            highValueAck: options.highValueAck === true,
+          }),
+        });
+        return { ok: true, preview: toUiPreview(res, profile.city) };
+      } catch (e) {
+        const f = friendlyError(errMessage(e));
+        return { ok: false, code: f.code ?? "PREVIEW_FAILED", reason: f.reason };
+      }
+    },
+    [profile.city],
+  );
+
+  const refreshOrders = useCallback(async () => {
+    if (!userEmail) return;
+    try {
+      const res = await apiRequest<{ orders: ApiOrder[] }>("/api/orders");
+      setOrders((res.orders ?? []).map((o) => mapApiOrder(o, profile.city)));
+    } catch {
+      // Keep the orders already in memory.
     }
-    if (!summary.restaurantName || !summary.area) return null;
-    const items = summary.lines.map((line) => makeOrderItem(line.dish, line.item.qty));
-    const { deliveryFee, total } = calculateTotals(summary.subtotal);
-    return {
-      id: makeUuid(),
-      expiresAt: Date.now() + 10 * 60 * 1000,
-      restaurantId: summary.restaurantId,
-      restaurantName: summary.restaurantName,
-      area: summary.area,
-      items,
-      subtotal: summary.subtotal,
-      deliveryFee,
-      total,
-      address: profile.address,
-      etaMinutes: summary.etaMinutes,
-      highValue: total > 2000,
-    };
-  }, [cartSummary, profile.address]);
+  }, [profile.city, userEmail]);
 
   const placeOrder = useCallback<AppContextValue["placeOrder"]>(
-    (preview, acknowledged) => {
-      const alreadyPlaced = placedPreviews.current.get(preview.id);
-      if (alreadyPlaced) return { ok: true, order: alreadyPlaced };
+    async (preview, acknowledged) => {
       if (Date.now() >= preview.expiresAt) {
         return {
           ok: false,
@@ -594,145 +1089,115 @@ export function AppProvider({ children }: { children: ReactNode }) {
           reason: "Tick the confirmation box before placing this high-value order.",
         };
       }
-      if (cartSummary.count === 0) {
-        return { ok: false, code: "CART_EMPTY", reason: "Your tiffin is empty." };
-      }
-      if (cartSummary.hasBlockedItems) {
-        return {
-          ok: false,
-          code: "DIET_OR_ALLERGEN",
-          reason: "Remove the item that conflicts with your diet or allergen rules.",
+      try {
+        const res = await apiRequest<ApiPlaceResult>("/api/place", {
+          method: "POST",
+          body: JSON.stringify({
+            confirmationId: preview.id,
+            highValueAck: acknowledged === true,
+          }),
+        });
+        const now = Date.now();
+        const etaMinutes = Number(res.etaMinutes) || preview.etaMinutes;
+        const order: Order = {
+          id: res.orderId,
+          restaurantId: preview.restaurantId,
+          restaurantName: preview.restaurantName,
+          area: preview.area,
+          city: profile.city,
+          items: preview.items,
+          subtotal: preview.subtotal,
+          deliveryFee: preview.deliveryFee,
+          total: Number(res.total) || preview.total,
+          address: preview.address,
+          etaMinutes,
+          placedAt: now,
+          expectedAt: now + etaMinutes * 60_000,
         };
+        setOrders((current) => [order, ...current.filter((o) => o.id !== order.id)]);
+        applyCart(emptyCart());
+        updateGenie((current) => ({
+          ...current,
+          preview: null,
+          requiresHighValueAck: false,
+        }));
+        void refreshOrders();
+        return { ok: true, order };
+      } catch (e) {
+        const f = friendlyError(errMessage(e));
+        return { ok: false, code: f.code, reason: f.reason };
       }
-      if (cartSummary.overCap) {
-        return {
-          ok: false,
-          code: "OVER_LIMIT",
-          reason: "Your tiffin is above your stated budget. Raise the limit or remove an item.",
-        };
-      }
-
-      const now = Date.now();
-      let digits = Math.floor(1000 + Math.random() * 9000);
-      let orderId = `TG-${digits}`;
-      const existingIds = new Set(orders.map((order) => order.id));
-      while (existingIds.has(orderId)) {
-        digits = 1000 + ((digits - 1000 + 1) % 9000);
-        orderId = `TG-${digits}`;
-      }
-      const order: Order = {
-        id: orderId,
-        restaurantId: preview.restaurantId,
-        restaurantName: preview.restaurantName,
-        area: preview.area,
-        city: profile.city,
-        items: preview.items,
-        subtotal: preview.subtotal,
-        deliveryFee: preview.deliveryFee,
-        total: preview.total,
-        address: preview.address,
-        etaMinutes: preview.etaMinutes,
-        placedAt: now,
-        expectedAt: now + preview.etaMinutes * 60_000,
-      };
-      placedPreviews.current.set(preview.id, order);
-      setOrders((current) => [order, ...current]);
-      setCartItems([]);
-
-      // Background API call to place order
-      apiRequest("/api/place", {
-        method: "POST",
-        body: JSON.stringify({
-          confirmationId: preview.id,
-          highValueAck: acknowledged,
-        }),
-      }).catch(() => {
-        // Server will handle idempotency; local state is already updated
-      });
-
-      return { ok: true, order };
     },
-    [cartSummary, orders, profile.city],
+    [applyCart, profile.city, refreshOrders, updateGenie],
   );
 
   const cancelOrder = useCallback<AppContextValue["cancelOrder"]>(
-    (orderId) => {
-      const order = orders.find((candidate) => candidate.id === orderId);
-      if (!order) return { ok: false, code: "NOT_FOUND", reason: "Order not found." };
-      const status = deriveOrderStatus(order, Date.now());
-      if (!isCancellable(status)) {
-        return {
-          ok: false,
-          code: "NOT_CANCELLABLE",
-          reason: "This order can no longer be cancelled.",
-        };
+    async (orderId) => {
+      try {
+        await apiRequest(`/api/orders/${encodeURIComponent(orderId)}`, {
+          method: "POST",
+          body: JSON.stringify({ action: "cancel" }),
+        });
+        setOrders((current) =>
+          current.map((order) =>
+            order.id === orderId ? { ...order, cancelledAt: Date.now() } : order,
+          ),
+        );
+        return { ok: true };
+      } catch (e) {
+        const f = friendlyError(errMessage(e));
+        return { ok: false, code: f.code, reason: f.reason };
       }
-      setOrders((current) =>
-        current.map((candidate) =>
-          candidate.id === orderId ? { ...candidate, cancelledAt: Date.now() } : candidate,
-        ),
-      );
-      apiRequest(`/api/orders/${orderId}`, {
-        method: "POST",
-        body: JSON.stringify({ action: "cancel" }),
-      }).catch(() => {
-        // Server will handle; local state already updated
-      });
-      return { ok: true };
     },
-    [orders],
+    [],
   );
 
   const reorderOrder = useCallback<AppContextValue["reorderOrder"]>(
-    (orderId) => {
-      const order = orders.find((candidate) => candidate.id === orderId);
-      if (!order) return { ok: false, code: "NOT_FOUND", reason: "Order not found." };
-      const safety = orderItemsAreSafe(order.items, profile);
-      if (!safety.ok) {
-        return {
-          ok: false,
-          code: "DIET_OR_ALLERGEN",
-          reason: safety.reason ?? "An item in that order conflicts with your current rules.",
-        };
-      }
-      const restored: CartItem[] = order.items.flatMap((item) => {
-        const qty = clampQty(Math.min(MAX_QTY_PER_LINE, item.qty));
-        if (!DISH_MAP[item.dishId] || qty <= 0) return [];
-        return [{ dishId: item.dishId, qty }];
-      });
-      if (restored.length === 0) {
-        return { ok: false, code: "NOT_FOUND", reason: "Those dishes are no longer available." };
-      }
-      setCartItems(restored);
-      setGenie((current) => ({
-        ...current,
-        cap: profile.budget,
-        queryDiet: profile.diet,
-        extraAllergens: [...profile.allergens],
-        status: "idle",
-      }));
-      const message: ChatMessage = {
-        id: nextId("reorder"),
-        role: "assistant",
-        text: `I've restored your ${order.restaurantName} tiffin from order #${order.id}. Check the items and confirm when you're ready.`,
-      };
-      setGenie((current) => ({ ...current, messages: [...current.messages, message] }));
-
-      // Background API call
-      apiSync("/api/cart", {
-        method: "POST",
-        body: JSON.stringify({
-          restaurantId: order.restaurantId,
-          items: Object.fromEntries(
-            order.items.map((item) => [item.dishId, item.qty]),
-          ),
-          replace: true,
-        }),
-      });
-
-      return { ok: true };
-    },
-    [orders, profile],
+    (orderId) =>
+      enqueueCart(async () => {
+        const order = orders.find((candidate) => candidate.id === orderId);
+        if (!order) return { ok: false, code: "NOT_FOUND", reason: "Order not found." };
+        if (!order.items.length) {
+          return { ok: false, code: "NOT_FOUND", reason: "That order has no items to restore." };
+        }
+        const items: Record<string, number> = {};
+        for (const item of order.items) {
+          items[item.dishId] = clampQty(Math.min(MAX_QTY_PER_LINE, item.qty));
+        }
+        try {
+          const next = await apiRequest<ApiCart>("/api/cart", {
+            method: "POST",
+            body: JSON.stringify({
+              restaurantId: order.restaurantId,
+              items,
+              replace: true,
+            }),
+          });
+          applyCart(next);
+          updateGenie((current) => ({
+            ...current,
+            cap: profile.budget,
+            queryDiet: profile.diet,
+            extraAllergens: [...profile.allergens],
+            status: "idle",
+            preview: null,
+            requiresHighValueAck: false,
+            messages: [
+              ...current.messages,
+              {
+                id: nextId("reorder"),
+                role: "assistant",
+                text: `I've restored your ${order.restaurantName} tiffin from order #${order.id}. Check the items and press Review order when you're ready.`,
+              },
+            ],
+          }));
+          return { ok: true };
+        } catch (e) {
+          const f = friendlyError(errMessage(e));
+          return { ok: false, code: f.code, reason: f.reason };
+        }
+      }),
+    [applyCart, enqueueCart, orders, profile.allergens, profile.budget, profile.diet, updateGenie],
   );
 
   const value = useMemo<AppContextValue>(
@@ -747,7 +1212,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cartSummary,
       setCity,
       saveProfile,
-      login,
+      authenticate,
       logout,
       addToCart,
       setQty,
@@ -756,10 +1221,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       raiseCap,
       submitGenie,
       askGenie,
-      createPreview,
+      requestPreview,
       placeOrder,
       cancelOrder,
       reorderOrder,
+      refreshOrders,
     }),
     [
       hydrated,
@@ -772,7 +1238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cartSummary,
       setCity,
       saveProfile,
-      login,
+      authenticate,
       logout,
       addToCart,
       setQty,
@@ -781,10 +1247,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       raiseCap,
       submitGenie,
       askGenie,
-      createPreview,
+      requestPreview,
       placeOrder,
       cancelOrder,
       reorderOrder,
+      refreshOrders,
     ],
   );
 
@@ -797,4 +1264,4 @@ export function useApp(): AppContextValue {
   return context;
 }
 
-export { STORAGE_KEY };
+export { STORAGE_KEY, CHAT_STORAGE_KEY };

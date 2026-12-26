@@ -2,12 +2,13 @@
 
 import { motion } from "motion/react";
 import Image from "next/image";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CartLineRow, CartTotals, OverCapNotice } from "./CartParts";
 import { MobileCartSheet } from "./MobileCartSheet";
 import { ConfirmationSheet } from "@/components/confirmation/ConfirmationSheet";
-import { useApp } from "@/components/providers/AppProvider";
+import { dishFromChat, useApp } from "@/components/providers/AppProvider";
 import { TiffinStage } from "@/components/tiffin/TiffinStage";
 import { useMediaQuery } from "@/components/tiffin/useMediaQuery";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -15,7 +16,6 @@ import { ReasoningDisclosure } from "@/components/ui/ReasoningDisclosure";
 import { SafetyPills } from "@/components/ui/SafetyPills";
 import { TiffinMark } from "@/components/ui/TiffinMark";
 import { VegMark } from "@/components/ui/VegMark";
-import { DISH_MAP } from "@/lib/catalog";
 import { buildSafetyChecks, formatINR, formatSpice, MAX_RENDERED_TIERS } from "@/lib/policy";
 import type { Dish, Order, Preview } from "@/lib/types";
 
@@ -28,7 +28,7 @@ function DishRow({
   dish: Dish;
   index: number;
   disabled: boolean;
-  onAdd: (dishId: string) => void;
+  onAdd: (dish: Dish) => void;
 }) {
   return (
     <motion.article
@@ -68,7 +68,7 @@ function DishRow({
       </div>
       <button
         type="button"
-        onClick={() => onAdd(dish.id)}
+        onClick={() => onAdd(dish)}
         disabled={disabled}
         className="btn btn-primary min-h-[44px] w-full shrink-0 px-lg sm:w-auto"
       >
@@ -81,6 +81,9 @@ function DishRow({
 export function GenieView() {
   const router = useRouter();
   const {
+    hydrated,
+    userEmail,
+    city,
     profile,
     genie,
     cartSummary: summary,
@@ -89,16 +92,17 @@ export function GenieView() {
     setQty,
     raiseCap,
     submitGenie,
-    createPreview,
+    requestPreview,
   } = useApp();
 
   const [input, setInput] = useState("");
   const [composerError, setComposerError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [cartError, setCartError] = useState<string | null>(null);
-  const [pendingDishId, setPendingDishId] = useState<string | null>(null);
-  const [confirmPreview, setConfirmPreview] = useState<Preview | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingDish, setPendingDish] = useState<Dish | null>(null);
+  const [manualPreview, setManualPreview] = useState<Preview | null>(null);
+  const [dismissedPreviewId, setDismissedPreviewId] = useState<string | null>(null);
+  const [reviewBusy, setReviewBusy] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -106,6 +110,11 @@ export function GenieView() {
   const previousStatus = useRef(genie.status);
   const hasInteracted = useRef(false);
   const isDesktop = useMediaQuery("(min-width: 1024px)");
+
+  const chatPreview =
+    genie.preview && genie.preview.id !== dismissedPreviewId ? genie.preview : null;
+  const activePreview = manualPreview ?? chatPreview;
+  const confirmOpen = activePreview !== null;
 
   useEffect(() => {
     const grew = genie.messages.length > previousMessageCount.current;
@@ -125,6 +134,7 @@ export function GenieView() {
     cap: genie.cap,
   });
   const searching = genie.status === "searching";
+  const busy = searching || !hydrated;
   const reviewBlockReason =
     summary.count === 0
       ? null
@@ -140,35 +150,31 @@ export function GenieView() {
       ? "Empty tiffin · Ask Genie for a meal"
       : `${summary.tierCount} ${summary.tierCount === 1 ? "tier" : "tiers"} · Arrives in ${summary.etaMinutes} min`;
 
-  const pendingDish = pendingDishId ? DISH_MAP[pendingDishId] : null;
-
   function focusComposer() {
     inputRef.current?.focus();
     inputRef.current?.scrollIntoView({ block: "center" });
   }
 
-  function handleAdd(dishId: string) {
-    const dish = DISH_MAP[dishId];
-    if (!dish) return;
-    const result = addToCart(dishId, 1);
+  async function handleAdd(dish: Dish) {
+    const result = await addToCart(dish.id, 1);
     if (result.ok) {
       setFeedback(`${dish.name} added to your tiffin.`);
       setCartError(null);
       return;
     }
     if (result.code === "CART_OTHER_RESTAURANT") {
-      setPendingDishId(dishId);
+      setPendingDish(dish);
       return;
     }
     setCartError(result.reason ?? "That dish could not be added to your tiffin.");
   }
 
-  function handleConfirmReplace() {
-    if (!pendingDishId) return;
-    const dish = DISH_MAP[pendingDishId];
-    const result = addToCart(pendingDishId, 1, { replace: true });
-    setPendingDishId(null);
-    if (result.ok && dish) {
+  async function handleConfirmReplace() {
+    if (!pendingDish) return;
+    const dish = pendingDish;
+    setPendingDish(null);
+    const result = await addToCart(dish.id, 1, { replace: true });
+    if (result.ok) {
       setFeedback(`Started a fresh tiffin with ${dish.name}.`);
       setCartError(null);
     } else {
@@ -176,19 +182,22 @@ export function GenieView() {
     }
   }
 
-  function handleIncrement(dishId: string) {
-    increment(dishId, 1);
+  async function handleIncrement(dishId: string) {
     setCartError(null);
+    const result = await increment(dishId, 1);
+    if (!result.ok && result.reason) setCartError(result.reason);
   }
 
-  function handleDecrement(dishId: string) {
-    increment(dishId, -1);
+  async function handleDecrement(dishId: string) {
     setCartError(null);
+    const result = await increment(dishId, -1);
+    if (!result.ok && result.reason) setCartError(result.reason);
   }
 
-  function handleRemove(dishId: string) {
-    setQty(dishId, 0);
+  async function handleRemove(dishId: string) {
     setCartError(null);
+    const result = await setQty(dishId, 0);
+    if (!result.ok && result.reason) setCartError(result.reason);
   }
 
   function handleRaiseCap(nextCap: number) {
@@ -199,7 +208,7 @@ export function GenieView() {
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (searching) return;
+    if (busy) return;
     const trimmed = input.trim();
     if (!trimmed) {
       setComposerError("Type what you feel like eating or what you want to change.");
@@ -209,46 +218,92 @@ export function GenieView() {
     setComposerError(null);
     setInput("");
     hasInteracted.current = true;
-    submitGenie(trimmed);
+    void submitGenie(trimmed);
   }
 
   function handleAlternative(name: string, meta: string) {
-    if (searching) return;
+    if (busy) return;
     hasInteracted.current = true;
-    submitGenie(`${name} ${meta}`);
+    void submitGenie(`${name} ${meta}`);
   }
 
-  function openReview() {
-    if (!canReview) return;
-    const preview = createPreview();
-    if (!preview) {
-      setCartError("Your tiffin can't be reviewed right now. Check your items and budget.");
+  /** Ask the server for a fresh quote (and a real confirmation id) for the current tiffin. */
+  async function openReview() {
+    if (!canReview || reviewBusy) return;
+    setReviewBusy(true);
+    setCartError(null);
+    let result = await requestPreview();
+    if (!result.ok && result.code === "HIGH_VALUE_ACK_REQUIRED") {
+      // Fetch the high-value quote so the sheet can show the amount and checkbox.
+      // The server still refuses to place it until highValueAck is sent.
+      result = await requestPreview({ highValueAck: true });
+    }
+    setReviewBusy(false);
+    if (!result.ok) {
+      setCartError(result.reason);
       return;
     }
-    setCartError(null);
-    setConfirmPreview(preview);
-    setConfirmOpen(true);
+    setManualPreview(result.preview);
   }
 
   function closeConfirm() {
-    setConfirmOpen(false);
+    if (genie.preview) setDismissedPreviewId(genie.preview.id);
+    setManualPreview(null);
   }
 
-  function refreshConfirm() {
-    const next = createPreview();
-    if (next) {
-      setConfirmPreview(next);
+  async function refreshConfirm() {
+    if (!activePreview || reviewBusy) return;
+    const current = activePreview;
+    setReviewBusy(true);
+    setCartError(null);
+    const result = await requestPreview({
+      confirmationId: current.id,
+      highValueAck: current.highValue,
+    });
+    setReviewBusy(false);
+    if (result.ok) {
+      setDismissedPreviewId(current.id);
+      setManualPreview(result.preview);
       return;
     }
-    setConfirmOpen(false);
-    setCartError("Your tiffin changed and can't be reviewed. Check your items and budget.");
+    if (genie.preview) setDismissedPreviewId(genie.preview.id);
+    setManualPreview(null);
+    setCartError(result.reason);
   }
 
   function handlePlaced(order: Order) {
-    setConfirmOpen(false);
-    setConfirmPreview(null);
+    if (genie.preview) setDismissedPreviewId(genie.preview.id);
+    setManualPreview(null);
     setFeedback("");
     router.push(`/orders/${order.id}?placed=1`);
+  }
+
+  if (hydrated && !userEmail) {
+    return (
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-md py-2xl md:px-2xl"
+      >
+        <div className="flex flex-col gap-md rounded-panel border border-outline bg-surface p-lg md:p-xl">
+          <h1 className="font-headline text-headline-lg-mobile text-on-surface md:text-headline-lg">
+            What are you craving?
+          </h1>
+          <p className="max-w-prose text-body-md text-on-surface-variant">
+            Log in to order with Genie. Your diet, allergen exclusions, budget and delivery address
+            stay tied to your Twiggy account, so every cart, preview and order is checked for you.
+          </p>
+          <div className="flex flex-wrap gap-sm">
+            <Link href="/login" className="btn btn-primary min-h-[48px] px-lg">
+              Log in
+            </Link>
+            <Link href="/signup" className="btn btn-secondary min-h-[48px] px-lg">
+              Create account
+            </Link>
+          </div>
+        </div>
+      </main>
+    );
   }
 
   return (
@@ -286,8 +341,13 @@ export function GenieView() {
                     <ReasoningDisclosure label={message.stepsLabel} steps={message.steps} />
                   )}
                   <div className="max-w-prose">
-                    <p className="text-body-md text-on-surface">{message.text}</p>
+                    <p className="whitespace-pre-line text-body-md text-on-surface">
+                      {message.text}
+                    </p>
                   </div>
+                  {message.note && (
+                    <p className="text-body-sm text-on-surface-variant">{message.note}</p>
+                  )}
 
                   {message.fallback && (
                     <div className="flex max-w-xl flex-col gap-md">
@@ -306,7 +366,7 @@ export function GenieView() {
                             <button
                               key={alternative.name}
                               type="button"
-                              disabled={searching}
+                              disabled={busy}
                               onClick={() => handleAlternative(alternative.name, alternative.meta)}
                               className="text-link text-left text-body-md disabled:opacity-50"
                             >
@@ -318,32 +378,37 @@ export function GenieView() {
                     </div>
                   )}
 
-                  {message.results && message.results.length > 0 && (
+                  {message.dishes && message.dishes.length > 0 && (
                     <div className="flex flex-col border-t border-outline">
-                      {message.results.map((dishId, index) => {
-                        const dish = DISH_MAP[dishId];
-                        if (!dish) return null;
-                        return (
-                          <DishRow
-                            key={`${message.id}-${dishId}-${index}`}
-                            dish={dish}
-                            index={index}
-                            disabled={searching}
-                            onAdd={handleAdd}
-                          />
-                        );
-                      })}
+                      {message.dishes.map((chatDish, index) => (
+                        <DishRow
+                          key={`${message.id}-${chatDish.id}-${index}`}
+                          dish={dishFromChat(chatDish)}
+                          index={index}
+                          disabled={busy}
+                          onAdd={handleAdd}
+                        />
+                      ))}
                     </div>
                   )}
                 </div>
               ),
             )}
 
+            {!searching && genie.requiresHighValueAck && (
+              <div
+                role="status"
+                className="rounded-input border border-error bg-error-container p-md text-body-sm text-on-error-container"
+              >
+                High-value order: reply “yes” in chat to confirm the exact amount, then review the
+                quote and tick the high-value checkbox before placing it.
+              </div>
+            )}
+
             {searching && (
               <div className="flex flex-col gap-md" aria-busy="true">
                 <p className="text-body-sm text-on-surface-variant">
-                  Searching kitchens in {genie.locality || "your area"} for dishes that fit your
-                  rules…
+                  Genie is checking kitchens in {genie.locality || city} against your rules…
                 </p>
                 <div className="flex flex-col border-t border-outline">
                   {[0, 1, 2].map((row) => (
@@ -396,7 +461,7 @@ export function GenieView() {
               />
               <button
                 type="submit"
-                disabled={searching}
+                disabled={busy}
                 className="btn btn-primary min-h-[48px] shrink-0 px-lg"
               >
                 {searching ? "Searching…" : "Send"}
@@ -504,11 +569,11 @@ export function GenieView() {
               <button
                 type="button"
                 onClick={openReview}
-                disabled={!canReview}
+                disabled={!canReview || reviewBusy}
                 aria-describedby={reviewBlockReason ? "review-block-reason" : undefined}
                 className="btn btn-primary min-h-[48px] w-full"
               >
-                Review order
+                {reviewBusy ? "Preparing quote…" : "Review order"}
               </button>
               {reviewBlockReason && (
                 <p id="review-block-reason" className="text-body-sm text-on-surface-variant">
@@ -529,7 +594,7 @@ export function GenieView() {
         checks={checks}
         cap={genie.cap}
         cartError={cartError}
-        canReview={canReview}
+        canReview={canReview && !reviewBusy}
         reviewBlockReason={reviewBlockReason}
         onIncrement={handleIncrement}
         onDecrement={handleDecrement}
@@ -554,12 +619,12 @@ export function GenieView() {
         confirmLabel="Replace tiffin"
         cancelLabel="Keep current tiffin"
         onConfirm={handleConfirmReplace}
-        onCancel={() => setPendingDishId(null)}
+        onCancel={() => setPendingDish(null)}
       />
 
       <ConfirmationSheet
-        open={confirmOpen && confirmPreview !== null}
-        preview={confirmPreview}
+        open={confirmOpen && activePreview !== null}
+        preview={activePreview}
         limit={profile.budget}
         onClose={closeConfirm}
         onRefresh={refreshConfirm}

@@ -68,7 +68,7 @@ function SheetPanel({ preview, limit, onClose, onRefresh, onPlaced }: SheetPanel
 
   const backdrop = confirmationBackdrop(preview);
 
-  function handlePlace() {
+  async function handlePlace() {
     if (submittingRef.current) return;
     if (remainingMs <= 0) {
       setError("This confirmation has expired. Refresh the quote to try again.");
@@ -81,14 +81,19 @@ function SheetPanel({ preview, limit, onClose, onRefresh, onPlaced }: SheetPanel
     submittingRef.current = true;
     setPlacing(true);
     setError(null);
-    const result = placeOrder(preview, acknowledged);
-    if (result.ok && result.order) {
-      onPlaced(result.order);
-      return;
+    try {
+      const result = await placeOrder(preview, acknowledged);
+      if (result.ok && result.order) {
+        onPlaced(result.order);
+        return;
+      }
+      setError(result.reason ?? "The order could not be placed. Check your tiffin and try again.");
+    } catch {
+      setError("The order could not be placed. Check your connection and try again.");
+    } finally {
+      submittingRef.current = false;
+      setPlacing(false);
     }
-    submittingRef.current = false;
-    setPlacing(false);
-    setError(result.reason ?? "The order could not be placed. Check your tiffin and try again.");
   }
 
   return (

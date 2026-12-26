@@ -37,11 +37,15 @@ export function OrdersHistoryView() {
   const [reorderError, setReorderError] = useState<{ orderId: string; message: string } | null>(
     null,
   );
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
 
   const sorted = [...orders].sort((a, b) => b.placedAt - a.placedAt);
 
-  function handleReorder(order: Order) {
-    const result = reorderOrder(order.id);
+  async function handleReorder(order: Order) {
+    if (reorderingId) return;
+    setReorderingId(order.id);
+    const result = await reorderOrder(order.id);
+    setReorderingId(null);
     if (result.ok) {
       setReorderError(null);
       router.push("/genie");
@@ -161,9 +165,10 @@ export function OrdersHistoryView() {
                       <button
                         type="button"
                         onClick={() => handleReorder(order)}
+                        disabled={reorderingId !== null}
                         className="btn btn-steel min-h-[44px] px-lg"
                       >
-                        Reorder
+                        {reorderingId === order.id ? "Adding…" : "Reorder"}
                       </button>
                     </div>
                   </div>

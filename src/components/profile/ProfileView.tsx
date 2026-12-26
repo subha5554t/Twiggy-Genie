@@ -2,6 +2,7 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import { Check } from "lucide-react";
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { useApp } from "@/components/providers/AppProvider";
 import { cn } from "@/lib/cn";
@@ -26,8 +27,10 @@ interface FieldErrors {
 type ProfileDraft = Omit<Profile, "budget">;
 
 export function ProfileView() {
-  const { profile, saveProfile } = useApp();
+  const { hydrated, userEmail, profile, saveProfile } = useApp();
   const [syncedProfile, setSyncedProfile] = useState(profile);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [draft, setDraft] = useState<ProfileDraft>({
     address: profile.address,
     city: profile.city,
@@ -63,8 +66,9 @@ export function ProfileView() {
     editDraft({ allergens: ordered });
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving) return;
     const nextErrors: FieldErrors = {};
     const address = draft.address.trim();
     if (!address) nextErrors.address = "Enter the address where your tiffin should arrive.";
@@ -85,13 +89,21 @@ export function ProfileView() {
       return;
     }
 
-    saveProfile({
+    setSaving(true);
+    setSaved(false);
+    setSaveError(null);
+    const result = await saveProfile({
       address,
       city: draft.city,
       diet: draft.diet,
       allergens: draft.allergens,
       budget: Math.round(parsedBudget),
     });
+    setSaving(false);
+    if (!result.ok) {
+      setSaveError(result.reason ?? "Your preferences could not be saved. Please try again.");
+      return;
+    }
     setBudgetInput(String(Math.round(parsedBudget)));
     setSaved(true);
   }
@@ -108,6 +120,22 @@ export function ProfileView() {
       <p className="mb-2xl text-body-md text-on-surface-variant">
         Genie checks these rules on every single dish before adding it to your tiffin.
       </p>
+
+      {hydrated && !userEmail && (
+        <div className="mb-xl flex flex-col gap-sm rounded-panel border border-outline bg-surface p-lg sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-body-md text-on-surface">
+            Log in or create an account to save these preferences to your Twiggy profile.
+          </p>
+          <div className="flex shrink-0 flex-wrap gap-sm">
+            <Link href="/login" className="btn btn-primary min-h-[44px] px-lg">
+              Log in
+            </Link>
+            <Link href="/signup" className="btn btn-secondary min-h-[44px] px-lg">
+              Sign up
+            </Link>
+          </div>
+        </div>
+      )}
 
       <form onSubmit={submit} noValidate className="flex flex-col gap-2xl">
         <section className="flex flex-col gap-md border-b border-outline pb-xl">
@@ -256,10 +284,19 @@ export function ProfileView() {
 
         <div className="flex flex-col gap-sm">
           <div>
-            <button type="submit" className="btn btn-primary min-h-[48px] px-xl">
-              Save preferences
+            <button
+              type="submit"
+              disabled={saving}
+              className="btn btn-primary min-h-[48px] px-xl"
+            >
+              {saving ? "Saving…" : "Save preferences"}
             </button>
           </div>
+          {saveError && (
+            <p role="alert" className="text-body-sm text-error">
+              {saveError}
+            </p>
+          )}
           <div aria-live="polite">
             <AnimatePresence>
               {saved && (

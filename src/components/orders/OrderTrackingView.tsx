@@ -3,7 +3,7 @@
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowLeft, Check } from "lucide-react";
 import { useApp } from "@/components/providers/AppProvider";
 import { useNow } from "@/components/providers/useNow";
@@ -52,12 +52,19 @@ export function OrderTrackingView({
   justPlaced: boolean;
 }) {
   const router = useRouter();
-  const { hydrated, orders, cancelOrder, reorderOrder } = useApp();
+  const { hydrated, orders, cancelOrder, reorderOrder, refreshOrders } = useApp();
   const now = useNow(1000, hydrated);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<"cancel" | "reorder" | null>(null);
 
   const order = orders.find((candidate) => candidate.id === orderId);
+
+  // Refresh from the server on mount so status/cancel state is never stale after a reload.
+  useEffect(() => {
+    if (!hydrated) return;
+    void refreshOrders();
+  }, [hydrated, refreshOrders, orderId]);
 
   if (!hydrated) {
     return (
@@ -112,9 +119,11 @@ export function OrderTrackingView({
         ? "Delivered"
         : `Arriving in ${Math.max(0, minutesUntil(order.expectedAt, now))} min`;
 
-  function handleConfirmCancel() {
-    if (!order) return;
-    const result = cancelOrder(order.id);
+  async function handleConfirmCancel() {
+    if (!order || busy) return;
+    setBusy("cancel");
+    const result = await cancelOrder(order.id);
+    setBusy(null);
     setCancelOpen(false);
     if (!result.ok) {
       setError(result.reason ?? "This order can no longer be cancelled.");
@@ -123,9 +132,11 @@ export function OrderTrackingView({
     setError(null);
   }
 
-  function handleReorder() {
-    if (!order) return;
-    const result = reorderOrder(order.id);
+  async function handleReorder() {
+    if (!order || busy) return;
+    setBusy("reorder");
+    const result = await reorderOrder(order.id);
+    setBusy(null);
     if (result.ok) {
       setError(null);
       router.push("/genie");
@@ -308,17 +319,19 @@ export function OrderTrackingView({
             <button
               type="button"
               onClick={() => setCancelOpen(true)}
+              disabled={busy !== null}
               className="btn btn-danger min-h-[44px] w-full"
             >
-              Cancel order
+              {busy === "cancel" ? "Cancelling…" : "Cancel order"}
             </button>
           ) : status === "DELIVERED" || status === "CANCELLED" ? (
             <button
               type="button"
               onClick={handleReorder}
+              disabled={busy !== null}
               className="btn btn-steel min-h-[44px] w-full"
             >
-              Reorder tiffin
+              {busy === "reorder" ? "Adding to tiffin…" : "Reorder tiffin"}
             </button>
           ) : (
             <p className="text-body-sm text-on-surface-variant">

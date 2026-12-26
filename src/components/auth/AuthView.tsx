@@ -32,17 +32,20 @@ function validatePassword(value: string): string | undefined {
 
 export function AuthView({ mode }: { mode: AuthMode }) {
   const router = useRouter();
-  const { login } = useApp();
+  const { authenticate } = useApp();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [errors, setErrors] = useState<AuthErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const emailRef = useRef<HTMLInputElement | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
 
   const isLogin = mode === "login";
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     const nextErrors: AuthErrors = {
       email: validateEmail(email),
       password: validatePassword(password),
@@ -56,7 +59,18 @@ export function AuthView({ mode }: { mode: AuthMode }) {
       passwordRef.current?.focus();
       return;
     }
-    login(email.trim());
+    setSubmitting(true);
+    setFormError(null);
+    const result = await authenticate(
+      isLogin ? "login" : "signup",
+      email,
+      password,
+    );
+    setSubmitting(false);
+    if (!result.ok) {
+      setFormError(result.reason ?? "We couldn't sign you in. Please try again.");
+      return;
+    }
     router.push("/profile");
   }
 
@@ -137,9 +151,28 @@ export function AuthView({ mode }: { mode: AuthMode }) {
               )}
             </label>
 
+            {formError && (
+              <p
+                role="alert"
+                className="rounded-input border border-error bg-error-container px-md py-sm text-body-sm text-error"
+              >
+                {formError}
+              </p>
+            )}
+
             <div className="flex flex-col gap-sm pt-xs">
-              <button type="submit" className="btn btn-primary min-h-[48px] w-full">
-                {isLogin ? "Log in" : "Create account"}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="btn btn-primary min-h-[48px] w-full"
+              >
+                {submitting
+                  ? isLogin
+                    ? "Logging in…"
+                    : "Creating account…"
+                  : isLogin
+                    ? "Log in"
+                    : "Create account"}
               </button>
               <Link
                 href={isLogin ? "/signup" : "/login"}
