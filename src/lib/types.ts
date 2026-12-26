@@ -119,13 +119,46 @@ export interface FallbackInfo {
   alternatives: Array<{ name: string; meta: string }>;
 }
 
+/** A dish returned by the live Genie chat endpoint (`/api/chat`). */
+export interface ChatDish {
+  id: string;
+  name: string;
+  restaurantId: string;
+  restaurantName: string;
+  area: string;
+  city: string;
+  cuisine: string;
+  price: number;
+  etaMinutes: number;
+  spice: number;
+  spiceLabel: string;
+  vegType: VegType;
+  jainFriendly: boolean;
+  allergens: string[];
+  rating: number;
+  tags: string[];
+}
+
+export interface ChatTraceStep {
+  tool: string;
+  ok: boolean;
+  summary: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
   stepsLabel?: string;
   steps?: string[];
+  /** Legacy fixture dish ids (Home marketing preview only). */
   results?: string[];
+  /** Live chat dish suggestions from the agent's get_menu calls. */
+  dishes?: ChatDish[];
+  /** Readable tool trace returned by `/api/chat`. */
+  trace?: ChatTraceStep[];
+  /** Small honesty label, e.g. when the rule-based fallback answered. */
+  note?: string;
   fallback?: FallbackInfo;
   /** Set when a chat turn edits the tiffin, e.g. "make it two". */
   cartUpdate?: { dishId: string; qty: number };
@@ -141,6 +174,10 @@ export interface GenieState {
   messages: ChatMessage[];
   status: "idle" | "searching";
   hasSearched: boolean;
+  /** Latest server preview produced by the agent, awaiting the user's yes. */
+  preview?: Preview | null;
+  /** True when the last turn hit the >₹2,000 high-value gate. */
+  requiresHighValueAck?: boolean;
 }
 
 export interface Preview {

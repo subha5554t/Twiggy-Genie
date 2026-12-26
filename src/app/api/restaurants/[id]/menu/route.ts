@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { currentUser } from "@/lib/current-user";
 import { getMenu } from "@/services/catalog.service";
 import { httpStatus } from "@/lib/http-error";
+import { normaliseAllergens } from "@/lib/rules";
 import type { Allergen, Diet } from "@/lib/rules";
 
 const VALID_DIETS: ReadonlyArray<Diet> = ["veg", "jain", "eggetarian", "nonveg"];
@@ -18,23 +19,23 @@ export async function GET(
   const { id } = await params;
   const { searchParams } = new URL(req.url);
   const dietParam = searchParams.get("diet");
-  const diet: Diet | null =
-    dietParam && VALID_DIETS.includes(dietParam as Diet)
-      ? (dietParam as Diet)
-      : null;
+  if (dietParam && !VALID_DIETS.includes(dietParam as Diet)) {
+    return NextResponse.json({ error: "Invalid diet" }, { status: 400 });
+  }
+  const diet: Diet | null = dietParam ? (dietParam as Diet) : null;
   const allergensParam = searchParams.get("allergens") || "";
-  const VALID_ALLERGENS: ReadonlyArray<Allergen> = [
-    "peanut",
-    "tree_nut",
-    "dairy",
-    "gluten",
-    "egg",
-    "soy",
-    "shellfish",
-  ];
-  const allergens: Allergen[] = allergensParam
+  const tokens = allergensParam
     .split(",")
-    .filter((a): a is Allergen => VALID_ALLERGENS.includes(a as Allergen));
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const normalised = normaliseAllergens(tokens);
+  if (normalised.unknown.length > 0) {
+    return NextResponse.json(
+      { error: `Unknown allergen(s): ${normalised.unknown.join(", ")}` },
+      { status: 400 },
+    );
+  }
+  const allergens: Allergen[] = normalised.ok;
 
   try {
     const result = await getMenu({

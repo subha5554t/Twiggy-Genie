@@ -1,16 +1,17 @@
 /**
  * Catalog service: search restaurants and get a restaurant's menu.
  * Purely DB-backed; never returns restaurant descriptions (they may contain
- * prompt injections). Filtering happens in SQL where possible, with ETA and
- * diet/allergen checks applied in memory over the fetched page.
+ * prompt injections). Policy (diet and allergens) is enforced in code here so
+ * search results and menu flags are safe for the authenticated user.
  */
 
-import { and, eq, ilike } from "drizzle-orm";
+import { and, eq, gte, ilike, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/db/client";
 import {
   dietAllows,
   dietaryBlockReason,
   isRestaurantOpen,
+  normaliseAllergens,
   stricterDiet,
 } from "@/lib/rules";
 import { HttpError } from "@/lib/http-error";
@@ -52,7 +53,7 @@ export interface DishCard {
   blockedReason: string | null;
 }
 
-interface SearchOpts {
+export interface SearchOpts {
   userId: string;
   city: string;
   lat: number;
@@ -71,6 +72,36 @@ interface SearchOpts {
   limit?: number;
 }
 
+interface UserPolicy {
+  diet: Diet;
+  allergens: Allergen[];
+}
+
+/** Load the user's diet and allergens. Missing profile fails closed (veg, no allergens). */
+async function loadUserPolicy(
+  db: ReturnType<typeof getDb>,
+  userId: string,
+): Promise<UserPolicy> {
+  const [p] = await db
+    .select({ diet: schema.profiles.diet, allergens: schema.profiles.allergens })
+    .from(schema.profiles)
+    .where(eq(schema.profiles.userId, userId))
+    .limit(1);
+  const diet = (p?.diet ?? "veg") as Diet;
+  const { ok } = normaliseAllergens((p?.allergens ?? []).map((a) => String(a)));
+  return { diet, allergens: ok };
+}
+
+/** Validate + normalise a list of allergen tokens; unknown tokens are rejected. */
+function parseAllergens(input: readonly string[] | undefined): Allergen[] {
+  if (!input || input.length === 0) return [];
+  const { ok, unknown } = normaliseAllergens(input.map((a) => String(a)));
+  if (unknown.length > 0) {
+    throw new HttpError(400, `Unknown allergen(s): ${unknown.join(", ")}`);
+  }
+  return ok;
+}
+
 export async function searchRestaurants(opts: SearchOpts): Promise<{
   restaurants: RestaurantCard[];
   total: number;
@@ -78,9 +109,17 @@ export async function searchRestaurants(opts: SearchOpts): Promise<{
   const db = getDb();
   const limit = Math.min(Math.max(opts.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
 
+  const queryAllergens = parseAllergens(opts.allergens);
+  const profilePolicy = await loadUserPolicy(db, opts.userId);
+  const effectiveDiet = stricterDiet(profilePolicy.diet, opts.diet ?? null);
+  const avoid = new Set<Allergen>([...profilePolicy.allergens, ...queryAllergens]);
+
   const conds = [eq(schema.restaurants.city, opts.city)];
   if (opts.cuisine) conds.push(ilike(schema.restaurants.cuisine, `%${opts.cuisine}%`));
   if (opts.openOnly === true) conds.push(eq(schema.restaurants.isOpen, true));
+  if (opts.minRating !== undefined && Number.isFinite(opts.minRating)) {
+    conds.push(gte(schema.restaurants.rating, opts.minRating));
+  }
 
   const rows = await db
     .select({
@@ -97,20 +136,56 @@ export async function searchRestaurants(opts: SearchOpts): Promise<{
       lng: schema.restaurants.lng,
     })
     .from(schema.restaurants)
-    .where(and(...conds))
-    .limit(100);
+    .where(and(...conds));
+
+  if (rows.length === 0) return { restaurants: [], total: 0 };
+
+  // A restaurant qualifies when it has at least one dish that passes every
+  // dish-level constraint (diet, allergens, dish keyword, max price, spice).
+  const restaurantIds = rows.map((r) => r.id);
+  const dishRows = await db
+    .select({
+      restaurantId: schema.dishes.restaurantId,
+      name: schema.dishes.name,
+      vegType: schema.dishes.vegType,
+      jainFriendly: schema.dishes.jainFriendly,
+      spiceLevel: schema.dishes.spiceLevel,
+      allergens: schema.dishes.allergens,
+      price: schema.dishes.price,
+    })
+    .from(schema.dishes)
+    .where(inArray(schema.dishes.restaurantId, restaurantIds));
+
+  const dishKeyword = opts.dish?.trim().toLowerCase();
+  const qualifying = new Set<string>();
+  for (const d of dishRows) {
+    if (dishKeyword && !d.name.toLowerCase().includes(dishKeyword)) continue;
+    if (
+      !dietAllows(effectiveDiet, {
+        vegType: d.vegType as VegType,
+        jainFriendly: d.jainFriendly,
+      })
+    ) {
+      continue;
+    }
+    if ((d.allergens ?? []).some((a) => avoid.has(a as Allergen))) continue;
+    if (opts.maxPrice !== undefined && Number.isFinite(opts.maxPrice) && Number(d.price) > opts.maxPrice) continue;
+    if (opts.minSpice !== undefined && Number.isFinite(opts.minSpice) && d.spiceLevel < opts.minSpice) continue;
+    if (opts.maxSpice !== undefined && Number.isFinite(opts.maxSpice) && d.spiceLevel > opts.maxSpice) continue;
+    qualifying.add(d.restaurantId);
+  }
 
   const now = new Date();
-
   const cards: RestaurantCard[] = [];
   for (const r of rows) {
+    if (!qualifying.has(r.id)) continue;
     const openNow = isRestaurantOpen(r, now);
     if (opts.openOnly && !openNow) continue;
 
     const distance = haversineKm(opts.lat, opts.lng, Number(r.lat), Number(r.lng));
     const travel = Math.ceil((distance / DEFAULT_SPEED_KMH) * 60);
     const eta = travel + NOMINAL_PREP_MIN;
-    if (opts.maxEta !== undefined && eta > opts.maxEta) continue;
+    if (opts.maxEta !== undefined && Number.isFinite(opts.maxEta) && eta > opts.maxEta) continue;
 
     cards.push({
       id: r.id,
@@ -130,22 +205,17 @@ export async function searchRestaurants(opts: SearchOpts): Promise<{
   }
 
   cards.sort((a, b) => {
-    if (opts.orderBy === "eta") return a.etaMinutes - b.etaMinutes;
-    if (opts.orderBy === "price") return a.priceBand - b.priceBand;
-    return b.rating - a.rating;
+    if (opts.orderBy === "eta") {
+      return a.etaMinutes - b.etaMinutes || b.rating - a.rating || a.id.localeCompare(b.id);
+    }
+    if (opts.orderBy === "price") {
+      return a.priceBand - b.priceBand || b.rating - a.rating || a.id.localeCompare(b.id);
+    }
+    return b.rating - a.rating || a.etaMinutes - b.etaMinutes || a.id.localeCompare(b.id);
   });
 
   const total = cards.length;
   return { restaurants: cards.slice(0, limit), total };
-}
-
-async function userDiet(db: ReturnType<typeof getDb>, userId: string): Promise<Diet> {
-  const [p] = await db
-    .select({ diet: schema.profiles.diet })
-    .from(schema.profiles)
-    .where(eq(schema.profiles.userId, userId))
-    .limit(1);
-  return (p?.diet ?? "veg") as Diet;
 }
 
 function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
@@ -207,22 +277,24 @@ export async function getMenu(opts: {
     .where(eq(schema.dishes.restaurantId, opts.restaurantId))
     .orderBy(schema.dishes.id);
 
-  const profileDiet = await userDiet(db, opts.userId);
-  const effectiveDiet = stricterDiet(profileDiet, opts.diet ?? null);
-  const avoid = new Set(opts.allergens);
+  const profilePolicy = await loadUserPolicy(db, opts.userId);
+  const extraAllergens = parseAllergens(opts.allergens);
+  const effectiveDiet = stricterDiet(profilePolicy.diet, opts.diet ?? null);
+  const avoid = new Set<Allergen>([...profilePolicy.allergens, ...extraAllergens]);
 
   const dishCards: DishCard[] = dishes.map((d) => {
     const typedDish = { vegType: d.vegType as VegType, jainFriendly: d.jainFriendly };
     const dietOk = dietAllows(effectiveDiet, typedDish);
-    const hits = allergenHits(avoid, d.allergens);
+    const hits = (d.allergens ?? []).filter((a) => avoid.has(a as Allergen));
     const allowed = dietOk && hits.length === 0;
     let blockedReason: string | null = null;
     if (!allowed) {
       const parts: string[] = [];
-      if (!dietOk)
+      if (!dietOk) {
         parts.push(
           dietaryBlockReason(effectiveDiet, typedDish) ?? "Not allowed by your diet",
         );
+      }
       if (hits.length > 0) parts.push(`Contains ${hits.join(", ")}`);
       blockedReason = parts.join(" · ");
     }
@@ -251,8 +323,4 @@ export async function getMenu(opts: {
     },
     dishes: dishCards,
   };
-}
-
-function allergenHits(avoid: Set<Allergen>, dishAllergens: string[]): Allergen[] {
-  return dishAllergens.filter((a) => avoid.has(a as Allergen)) as Allergen[];
 }

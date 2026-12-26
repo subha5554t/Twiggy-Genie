@@ -147,14 +147,17 @@ export interface CartSummary {
   overCapBy: number;
 }
 
+export type DishLookup = (dishId: string) => Dish | undefined;
+
 export function summarizeCart(
   items: readonly CartItem[],
   profile: Pick<Profile, "diet" | "allergens">,
   opts: { cap: number; queryDiet?: Diet | null; extraAllergens?: readonly Allergen[] },
+  lookup: DishLookup = (dishId) => DISH_MAP[dishId],
 ): CartSummary {
   const avoid = new Set<Allergen>([...profile.allergens, ...(opts.extraAllergens ?? [])]);
   const lines = items.flatMap((item) => {
-    const dish = DISH_MAP[item.dishId];
+    const dish = lookup(item.dishId);
     if (!dish || item.qty <= 0) return [];
     const reasons: string[] = [];
     const dietReason = dietaryBlockReason(

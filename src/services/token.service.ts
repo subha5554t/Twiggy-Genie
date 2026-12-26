@@ -41,8 +41,10 @@ function normalizeCity(city?: string): City {
 }
 
 function normalizeBudget(input?: unknown): number {
+  if (input === undefined || input === null || input === "") return 500;
   const n = Number(input);
-  return Number.isFinite(n) && n >= 50 && n <= 100_000 ? n : 500;
+  if (!Number.isFinite(n)) return 500;
+  return Math.min(100_000, Math.max(50, n));
 }
 
 export function validateEvalInput(body: unknown): {

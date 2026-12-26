@@ -4,19 +4,21 @@
  * placed for a stale/cart-changed or expired cart.
  */
 
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { getDb, schema, type DbExecutor } from "@/db/client";
 import type { ConfirmationSnapshot } from "@/db/schema";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   calculateTotals,
   cartHash,
+  dietAllows,
+  dietaryBlockReason,
   etaMinutes,
   isRestaurantOpen,
   normaliseAllergens,
 } from "@/lib/rules";
 import { HttpError } from "@/lib/http-error";
-import type { Allergen, Diet, DishLike } from "@/lib/rules";
+import type { Allergen, Diet, DishLike, VegType } from "@/lib/rules";
 
 const CONFIRMATION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const HIGH_VALUE_THRESHOLD = 2000;
@@ -29,6 +31,9 @@ export interface PreviewItem {
   lineTotal: number;
   allowed: boolean;
   blockedReason: string | null;
+  vegType: string;
+  allergens: string[];
+  jainFriendly: boolean;
 }
 
 export interface PreviewResult {
@@ -37,6 +42,7 @@ export interface PreviewResult {
   restaurantId: string;
   restaurantName: string;
   address: string;
+  city: string;
   etaMinutes: number;
   subtotal: number;
   deliveryFee: number;
@@ -55,6 +61,7 @@ export const PREVIEW_ERROR = {
   CART_CHANGED: "CART_CHANGED",
   CONFIRMATION_EXPIRED: "CONFIRMATION_EXPIRED",
   HIGH_VALUE_ACK_REQUIRED: "HIGH_VALUE_ACK_REQUIRED",
+  POLICY_BLOCKED: "POLICY_BLOCKED",
 } as const;
 
 interface PreviewOpts {
@@ -157,12 +164,20 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
     if (!d) continue;
     const lineTotal = Number(d.price) * it.qty;
     subtotal += lineTotal;
-    const dietOk = dietAllowsDish(profile.diet as Diet, d);
+    const veg = { vegType: d.vegType as VegType, jainFriendly: d.jainFriendly };
+    const dietOk = dietAllows(profile.diet as Diet, veg);
     const hits = allergenHits(avoid, d.allergens);
     const allowed = dietOk && hits.length === 0;
-    if (!allowed) blocked = true;
-    if (!dietOk && !blockReason) blockReason = "Not allowed by your diet";
-    if (hits.length > 0 && !blockReason) blockReason = `Contains ${hits.join(", ")}`;
+    let itemReason: string | null = null;
+    if (!dietOk) {
+      itemReason = dietaryBlockReason(profile.diet as Diet, veg) ?? "Not allowed by your diet";
+    } else if (hits.length > 0) {
+      itemReason = `Contains ${hits.join(", ")}`;
+    }
+    if (!allowed) {
+      blocked = true;
+      if (!blockReason) blockReason = itemReason;
+    }
     items.push({
       dishId: d.id,
       name: d.name,
@@ -170,8 +185,16 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
       unitPrice: Number(d.price),
       lineTotal,
       allowed,
-      blockedReason: allowed ? null : blockReason,
+      blockedReason: itemReason,
+      vegType: d.vegType,
+      allergens: d.allergens ?? [],
+      jainFriendly: d.jainFriendly,
     });
+  }
+
+  // Fail closed: never hand out a confirmation for a cart that breaks diet or allergen policy.
+  if (blocked) {
+    throw new HttpError(400, `${PREVIEW_ERROR.POLICY_BLOCKED}: ${blockReason ?? "cart is not allowed"}`);
   }
 
   const { deliveryFee, total, highValue } = calculateTotals(subtotal);
@@ -204,7 +227,25 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
   });
 
   const expiresAt = Date.now() + CONFIRMATION_TTL_MS;
-  const confirmationId = opts.confirmationId || randomId();
+  let confirmationId = randomId();
+  if (opts.confirmationId) {
+    // Re-preview may only reuse a confirmation owned by the same user.
+    const [existing] = await db
+      .select({
+        id: schema.confirmations.id,
+        userId: schema.confirmations.userId,
+        usedAt: schema.confirmations.usedAt,
+      })
+      .from(schema.confirmations)
+      .where(eq(schema.confirmations.id, opts.confirmationId))
+      .limit(1);
+    if (!existing) throw new HttpError(404, "Confirmation not found");
+    if (existing.userId !== opts.userId) {
+      throw new HttpError(403, "Confirmation belongs to another user");
+    }
+    if (existing.usedAt) throw new HttpError(409, "Confirmation already used");
+    confirmationId = existing.id;
+  }
 
   const snapshot: ConfirmationSnapshot = {
     restaurantId,
@@ -256,6 +297,7 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
     restaurantId,
     restaurantName: restaurant.name,
     address: profile.address,
+    city: profile.city,
     etaMinutes: eta,
     subtotal,
     deliveryFee,
@@ -269,25 +311,13 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
   };
 }
 
-function dietAllowsDish(diet: Diet, d: DishRow): boolean {
-  switch (diet) {
-    case "veg":
-      return d.vegType === "veg";
-    case "jain":
-      return d.vegType === "veg" && d.jainFriendly;
-    case "eggetarian":
-      return d.vegType === "veg" || d.vegType === "egg";
-    case "nonveg":
-      return true;
-  }
-}
-
 function allergenHits(avoid: Set<Allergen>, dishAllergens: string[]): Allergen[] {
   return dishAllergens.filter((a) => avoid.has(a as Allergen)) as Allergen[];
 }
 
 function randomId(): string {
-  return randomBytes(16).toString("hex");
+  // Canonical UUID form, matching what Postgres returns for the uuid column.
+  return randomUUID();
 }
 
 export interface PlaceResult {
@@ -308,6 +338,8 @@ interface PlaceOpts {
 export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
   const db = getDb();
   return await db.transaction(async (tx) => {
+    // Lock the confirmation row so concurrent places serialize: the first one
+    // creates the order, the rest see usedAt and return it idempotently.
     const [confirmation] = await tx
       .select({
         id: schema.confirmations.id,
@@ -321,7 +353,8 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
       })
       .from(schema.confirmations)
       .where(eq(schema.confirmations.id, opts.confirmationId))
-      .limit(1);
+      .limit(1)
+      .for("update");
 
     if (!confirmation) throw new HttpError(404, "Confirmation not found");
     if (confirmation.userId !== opts.userId) {
@@ -335,8 +368,9 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
         .from(schema.orders)
         .where(eq(schema.orders.confirmationId, confirmation.id))
         .limit(1);
+      if (!existing) throw new HttpError(409, "Confirmation already used");
       return {
-        orderId: existing!.id,
+        orderId: existing.id,
         confirmationId: confirmation.id,
         status: "PLACED",
         total: Number(confirmation.total),
@@ -349,35 +383,94 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
       throw new HttpError(400, PREVIEW_ERROR.CONFIRMATION_EXPIRED);
     }
 
-    // Cart-changed check.
-    const cart = await viewCartForCheckout(tx, opts.userId);
     const snapshot = confirmation.snapshot;
-    // Look up current prices so the hash matches preview's computation.
-    const priceMap = new Map<string, number>();
-    if (cart) {
-      for (const it of cart.items) {
-        const [d] = await tx
-          .select({ price: schema.dishes.price })
+
+    // Closed restaurants cannot take orders.
+    const [restaurant] = await tx
+      .select({
+        id: schema.restaurants.id,
+        isOpen: schema.restaurants.isOpen,
+        openMinute: schema.restaurants.openMinute,
+        closeMinute: schema.restaurants.closeMinute,
+      })
+      .from(schema.restaurants)
+      .where(eq(schema.restaurants.id, snapshot.restaurantId))
+      .limit(1);
+    if (!restaurant) throw new HttpError(404, "Restaurant not found");
+    if (!isRestaurantOpen(restaurant, new Date())) {
+      throw new HttpError(400, PREVIEW_ERROR.RESTAURANT_CLOSED);
+    }
+
+    const [profile] = await tx
+      .select({
+        diet: schema.profiles.diet,
+        allergens: schema.profiles.allergens,
+        address: schema.profiles.address,
+        lat: schema.profiles.lat,
+        lng: schema.profiles.lng,
+      })
+      .from(schema.profiles)
+      .where(eq(schema.profiles.userId, opts.userId))
+      .limit(1);
+    if (!profile) throw new HttpError(404, "Profile not found");
+
+    // Re-check diet/allergen policy against the live dish rows.
+    const dishIds = Array.from(new Set(snapshot.items.map((it) => it.dishId)));
+    const dishRows = dishIds.length
+      ? await tx
+          .select({
+            id: schema.dishes.id,
+            name: schema.dishes.name,
+            price: schema.dishes.price,
+            vegType: schema.dishes.vegType,
+            jainFriendly: schema.dishes.jainFriendly,
+            allergens: schema.dishes.allergens,
+          })
           .from(schema.dishes)
-          .where(eq(schema.dishes.id, it.dishId))
-          .limit(1);
-        if (d) priceMap.set(it.dishId, Number(d.price));
+          .where(inArray(schema.dishes.id, dishIds))
+      : [];
+    const dishMap = new Map(dishRows.map((d) => [d.id, d]));
+    const { ok: profileAllergens } = normaliseAllergens(
+      (profile.allergens ?? []).map((a) => String(a)),
+    );
+    const avoid = new Set<Allergen>(profileAllergens);
+    for (const it of snapshot.items) {
+      const d = dishMap.get(it.dishId);
+      if (!d) {
+        throw new HttpError(400, `${PREVIEW_ERROR.POLICY_BLOCKED}: Dish ${it.dishId} no longer exists`);
+      }
+      const veg = { vegType: d.vegType as VegType, jainFriendly: d.jainFriendly };
+      if (!dietAllows(profile.diet as Diet, veg)) {
+        const reason = dietaryBlockReason(profile.diet as Diet, veg) ?? "not allowed by your diet";
+        throw new HttpError(400, `${PREVIEW_ERROR.POLICY_BLOCKED}: ${d.name} — ${reason}`);
+      }
+      const hits = (d.allergens ?? []).filter((a) => avoid.has(a as Allergen));
+      if (hits.length > 0) {
+        throw new HttpError(
+          400,
+          `${PREVIEW_ERROR.POLICY_BLOCKED}: ${d.name} contains ${hits.join(", ")}`,
+        );
       }
     }
-    const currentHash = cart
-      ? cartHash({
-          restaurantId: snapshot.restaurantId,
-          items: cart.items.map((it) => ({
-            dishId: it.dishId,
-            qty: it.qty,
-            unitPrice: priceMap.get(it.dishId) ?? 0,
-          })),
-          address: snapshot.address,
-          lat: snapshot.lat,
-          lng: snapshot.lng,
-        })
-      : "";
-    if (currentHash && currentHash !== confirmation.cartHash) {
+
+    // Cart-changed check: qty, items, restaurant, prices and delivery address
+    // must all still match what was previewed.
+    const cart = await viewCartForCheckout(tx, opts.userId);
+    if (!cart || cart.items.length === 0 || cart.restaurantId !== snapshot.restaurantId) {
+      throw new HttpError(409, PREVIEW_ERROR.CART_CHANGED);
+    }
+    const currentHash = cartHash({
+      restaurantId: cart.restaurantId,
+      items: cart.items.map((it) => ({
+        dishId: it.dishId,
+        qty: it.qty,
+        unitPrice: Number(dishMap.get(it.dishId)?.price ?? 0),
+      })),
+      address: profile.address,
+      lat: Number(profile.lat),
+      lng: Number(profile.lng),
+    });
+    if (currentHash !== confirmation.cartHash) {
       throw new HttpError(409, PREVIEW_ERROR.CART_CHANGED);
     }
 
@@ -385,7 +478,7 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
       throw new HttpError(400, PREVIEW_ERROR.HIGH_VALUE_ACK_REQUIRED);
     }
 
-    const orderId = `TG-${Math.floor(100000 + Math.random() * 900000)}`;
+    const orderId = `TG-${randomBytes(4).toString("hex").toUpperCase()}`;
     await tx.insert(schema.orders).values({
       id: orderId,
       userId: opts.userId,
