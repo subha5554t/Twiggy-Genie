@@ -24,6 +24,7 @@ vitest.config.ts
 playwright.config.ts
 evals/scratch.*
 evals/diag*
+evals/*.log
 
 # local design references and scratch files
 design-refs/
