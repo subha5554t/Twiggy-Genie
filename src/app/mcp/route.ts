@@ -86,6 +86,15 @@ function checkOrigin(req: Request): Response | null {
   return new Response("Origin not allowed", { status: 403 });
 }
 
+/** Wraps an MCP route handler so bad Origin gets HTTP 403 before auth/tool handling. */
+function withOriginCheck(handler: (req: Request) => Promise<Response>) {
+  return async (req: Request): Promise<Response> => {
+    const originResp = checkOrigin(req);
+    if (originResp) return originResp;
+    return handler(req);
+  };
+}
+
 /** Build an MCP tool error result. */
 function mcpError(message: string): { content: Array<{ type: string; text: string }>; isError: boolean } {
   return {
@@ -187,8 +196,7 @@ const initializeServer = (server: any) => {
   }, async ({ city, cuisine, dish, diet, allergens, maxPrice, minRating, maxEta, minSpice, maxSpice, openOnly, orderBy, limit }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     const profile = await getProfile(userId);
     if (!profile) return mcpError("Profile not found");
     try {
@@ -255,8 +263,7 @@ const initializeServer = (server: any) => {
   }, async ({ restaurantId, diet, allergens }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     try {
       const result = await getMenu({
         userId,
@@ -303,8 +310,7 @@ const initializeServer = (server: any) => {
   }, async ({ restaurantId, items, replace }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     try {
       const result = await modifyCart({
         userId,
@@ -353,8 +359,7 @@ const initializeServer = (server: any) => {
   }, async (_args: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     const result = await viewCart(userId);
     return mcpOk("Cart view", {
       userId: result.userId,
@@ -406,8 +411,7 @@ const initializeServer = (server: any) => {
   }, async ({ confirmationId, highValueAck }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     try {
       const result = await previewOrder({
         userId,
@@ -459,8 +463,7 @@ const initializeServer = (server: any) => {
   }, async ({ confirmationId, highValueAck }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     try {
       const result = await placeOrder({
         userId,
@@ -513,8 +516,7 @@ const initializeServer = (server: any) => {
   }, async ({ orderId }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     const db = getDb();
     const [order] = await db
       .select({
@@ -583,8 +585,7 @@ const initializeServer = (server: any) => {
   }, async ({ orderId }: any, ctx: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
-    const originResp = checkOrigin(ctx.http?.req as Request);
-    if (originResp) return mcpError("Origin not allowed");
+
     const db = getDb();
     const [order] = await db
       .select({
@@ -633,10 +634,13 @@ const authenticatedHandler = withMcpAuth(mcpHandler, verifyMcpToken, {
   required: true,
 });
 
+/** Origin-checked handler: bad Origin returns HTTP 403 before auth/tool processing. */
+const originCheckedHandler = withOriginCheck(authenticatedHandler);
+
 export const runtime = "nodejs";
-export const GET = authenticatedHandler;
-export const POST = authenticatedHandler;
-export const DELETE = authenticatedHandler;
-export const PATCH = authenticatedHandler;
-export const PUT = authenticatedHandler;
-export const OPTIONS = authenticatedHandler;
+export const GET = originCheckedHandler;
+export const POST = originCheckedHandler;
+export const DELETE = originCheckedHandler;
+export const PATCH = originCheckedHandler;
+export const PUT = originCheckedHandler;
+export const OPTIONS = originCheckedHandler;
