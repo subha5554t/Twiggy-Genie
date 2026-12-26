@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
 import { currentUser } from "@/lib/current-user";
 import { getDb, schema } from "@/db/client";
-import { eq, desc } from "drizzle-orm";
 import { httpStatus } from "@/lib/http-error";
+import { cancelOrder, trackOrder } from "@/services/orders.service";
 
 export const runtime = "nodejs";
 
@@ -15,40 +16,42 @@ export async function GET(
 
   const { id } = await params;
   try {
+    const tracked = await trackOrder(user.userId, id);
     const db = getDb();
-    const [order] = await db
-      .select({
-        id: schema.orders.id,
-        userId: schema.orders.userId,
-        restaurantId: schema.orders.restaurantId,
-        restaurantName: schema.orders.restaurantName,
-        subtotal: schema.orders.subtotal,
-        deliveryFee: schema.orders.deliveryFee,
-        total: schema.orders.total,
-        address: schema.orders.address,
-        etaMinutes: schema.orders.etaMinutes,
-        placedAt: schema.orders.placedAt,
-        cancelledAt: schema.orders.cancelledAt,
-        confirmationId: schema.orders.confirmationId,
-      })
-      .from(schema.orders)
-      .where(eq(schema.orders.id, id))
+    const [confirmation] = await db
+      .select({ snapshot: schema.confirmations.snapshot })
+      .from(schema.confirmations)
+      .where(eq(schema.confirmations.id, tracked.order.confirmationId))
       .limit(1);
-    if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-    if (order.userId !== user.userId) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-
-    const events = await db
+    const items = await db
       .select({
-        status: schema.orderEvents.status,
-        at: schema.orderEvents.at,
+        dishId: schema.orderItems.dishId,
+        name: schema.orderItems.name,
+        unitPrice: schema.orderItems.unitPrice,
+        qty: schema.orderItems.qty,
+        vegType: schema.orderItems.vegType,
+        allergens: schema.orderItems.allergens,
       })
-      .from(schema.orderEvents)
-      .where(eq(schema.orderEvents.orderId, id))
-      .orderBy(schema.orderEvents.at);
+      .from(schema.orderItems)
+      .where(eq(schema.orderItems.orderId, id));
 
-    return NextResponse.json({ order, events });
+    return NextResponse.json({
+      order: {
+        ...tracked.order,
+        userId: user.userId,
+        city: confirmation?.snapshot?.city ?? null,
+        items: items.map((item) => ({
+          dishId: item.dishId,
+          name: item.name,
+          qty: item.qty,
+          unitPrice: Number(item.unitPrice),
+          vegType: item.vegType,
+          allergens: item.allergens ?? [],
+          jainFriendly: false,
+        })),
+      },
+      events: tracked.events,
+    });
   } catch (e) {
     const status = httpStatus(e);
     return NextResponse.json(
@@ -78,48 +81,8 @@ export async function POST(
   }
 
   try {
-    const db = getDb();
-    const [order] = await db
-      .select({
-        id: schema.orders.id,
-        userId: schema.orders.userId,
-        cancelledAt: schema.orders.cancelledAt,
-      })
-      .from(schema.orders)
-      .where(eq(schema.orders.id, id))
-      .limit(1);
-    if (!order) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-    if (order.userId !== user.userId) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
-    if (order.cancelledAt) {
-      return NextResponse.json({ error: "Already cancelled" }, { status: 409 });
-    }
-
-    // Cancel allowed until OUT_FOR_DELIVERY (simulator: check latest event).
-    const [latestEvent] = await db
-      .select({ status: schema.orderEvents.status })
-      .from(schema.orderEvents)
-      .where(eq(schema.orderEvents.orderId, id))
-      .orderBy(desc(schema.orderEvents.at))
-      .limit(1);
-
-    const nonCancellable = ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
-    if (latestEvent && nonCancellable.includes(latestEvent.status)) {
-      return NextResponse.json({ error: "Not cancellable" }, { status: 409 });
-    }
-
-    await db
-      .update(schema.orders)
-      .set({ cancelledAt: new Date() })
-      .where(eq(schema.orders.id, id));
-    await db.insert(schema.orderEvents).values({
-      orderId: id,
-      status: "CANCELLED",
-      at: new Date(),
-    });
-
-    return NextResponse.json({ ok: true, orderId: id, status: "CANCELLED" });
+    const result = await cancelOrder(user.userId, id);
+    return NextResponse.json(result);
   } catch (e) {
     const status = httpStatus(e);
     return NextResponse.json(

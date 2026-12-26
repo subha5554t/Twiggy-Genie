@@ -10,8 +10,9 @@ export async function GET(req: Request) {
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const db = getDb();
-  const [profile] = await db
+  const [row] = await db
     .select({
+      email: schema.users.email,
       address: schema.profiles.address,
       city: schema.profiles.city,
       diet: schema.profiles.diet,
@@ -21,9 +22,11 @@ export async function GET(req: Request) {
       lng: schema.profiles.lng,
     })
     .from(schema.profiles)
+    .innerJoin(schema.users, eq(schema.users.id, schema.profiles.userId))
     .where(eq(schema.profiles.userId, user.userId))
     .limit(1);
-  if (!profile) return NextResponse.json({ error: "Profile not found" }, { status: 404 });
+  if (!row) return NextResponse.json({ error: "Profile not found" }, { status: 404 });
 
-  return NextResponse.json({ userId: user.userId, profile });
+  const { email, ...profile } = row;
+  return NextResponse.json({ userId: user.userId, email, profile });
 }

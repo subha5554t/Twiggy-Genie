@@ -96,6 +96,14 @@ export async function signup(opts: {
   budget?: unknown;
   address?: string;
 }): Promise<AuthResult> {
+  const email = typeof opts.email === "string" ? opts.email.trim().toLowerCase() : "";
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new HttpError(400, "Enter a valid email address");
+  }
+  if (typeof opts.password !== "string" || opts.password.length < 8) {
+    throw new HttpError(400, "Password must be at least 8 characters long");
+  }
+
   const db = getDb();
   const city = normalizeCity((opts.city ?? DEFAULT_CITY) as string);
   const diet = normalizeDiet(opts.diet);
@@ -105,7 +113,7 @@ export async function signup(opts: {
   const existing = await db
     .select({ id: schema.users.id })
     .from(schema.users)
-    .where(eq(schema.users.email, opts.email))
+    .where(eq(schema.users.email, email))
     .limit(1);
   if (existing.length > 0) {
     throw new HttpError(409, "Email already registered");
@@ -114,19 +122,23 @@ export async function signup(opts: {
   const { salt, hash } = hashPassword(opts.password);
   const [user] = await db
     .insert(schema.users)
-    .values({ email: opts.email, passwordHash: `${salt}.$${hash}` })
+    .values({ email, passwordHash: `${salt}.$${hash}` })
     .returning({ id: schema.users.id });
 
   await ensureProfile(db, user.id, { city, diet, allergens, budget, address: opts.address });
 
   const sessionToken = await createSession(db, user.id);
-  return { userId: user.id, email: opts.email, sessionToken };
+  return { userId: user.id, email, sessionToken };
 }
 
 export async function login(opts: {
   email: string;
   password: string;
 }): Promise<AuthResult> {
+  const email = typeof opts.email === "string" ? opts.email.trim().toLowerCase() : "";
+  if (!email || typeof opts.password !== "string" || opts.password.length === 0) {
+    throw new HttpError(401, "Invalid email or password");
+  }
   const db = getDb();
   const [user] = await db
     .select({
@@ -135,7 +147,7 @@ export async function login(opts: {
       passwordHash: schema.users.passwordHash,
     })
     .from(schema.users)
-    .where(eq(schema.users.email, opts.email))
+    .where(eq(schema.users.email, email))
     .limit(1);
   if (!user) {
     throw new HttpError(401, "Invalid email or password");
@@ -152,7 +164,7 @@ export async function login(opts: {
   }
 
   const sessionToken = await createSession(db, user.id);
-  return { userId: user.id, email: opts.email, sessionToken };
+  return { userId: user.id, email: user.email, sessionToken };
 }
 
 async function createSession(db: ReturnType<typeof getDb>, userId: string) {
