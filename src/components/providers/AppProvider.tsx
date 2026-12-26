@@ -39,7 +39,7 @@ import type {
   Profile,
 } from "@/lib/types";
 
-const STORAGE_KEY = "twiggy-genie-frontend-v1";
+const STORAGE_KEY = "twiggy-genie-frontend-v2";
 const DEFAULT_CART: CartItem[] = [
   { dishId: "demo-dosa", qty: 1 },
   { dishId: "demo-coffee", qty: 1 },
@@ -203,6 +203,39 @@ function makeUuid(): string {
   return `conf-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** Thin wrapper around fetch that includes session cookie and parses JSON. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function apiRequest(path: string, options: RequestInit = {}): Promise<any> {
+  const res = await fetch(path, {
+    ...options,
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+  if (!res.ok) {
+    let errorMsg = `Request failed: ${res.status}`;
+    try {
+      const body = await res.json();
+      if (body.error) errorMsg = body.error;
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(errorMsg);
+  }
+  const text = await res.text();
+  if (!text) return null;
+  return JSON.parse(text);
+}
+
+/** Fire-and-forget API sync (no await, no UI blocking). */
+function apiSync(path: string, options: RequestInit = {}): void {
+  apiRequest(path, options).catch(() => {
+    // Background sync failures don't affect UI
+  });
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
   const [city, setCityState] = useState<City>(DEFAULT_PROFILE.city);
@@ -215,8 +248,68 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const turnCounter = useRef(0);
   const placedPreviews = useRef(new Map<string, Order>());
 
-  // One-time hydration from localStorage after mount. The server HTML and first
-  // client render must render the same defaults, so these state updates happen here.
+  // Sync local state to backend APIs in the background (fire and forget).
+  useEffect(() => {
+    if (!hydrated) return;
+
+    (async () => {
+      try {
+        const me = await apiRequest("/api/auth/me");
+        if (me?.profile) {
+          setProfile(me.profile);
+          setCityState(me.profile.city);
+        }
+      } catch {
+        // Not authenticated; keep local defaults
+      }
+    })();
+
+    (async () => {
+      try {
+        const cart = await apiRequest("/api/cart");
+        if (cart?.items) {
+          setCartItems(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            cart.items.map((i: any) => ({ dishId: i.dishId, qty: i.qty })),
+          );
+        }
+      } catch {
+        // Keep local cart
+      }
+    })();
+
+    (async () => {
+      try {
+        const ords = await apiRequest("/api/orders");
+        if (ords?.orders) {
+          setOrders(ords.orders);
+        }
+      } catch {
+        // Keep local orders
+      }
+    })();
+  }, [hydrated]);
+
+  // Persist to localStorage as cache fallback
+  useEffect(() => {
+    if (!hydrated) return;
+    const payload: PersistedState = {
+      v: 1,
+      city,
+      userEmail,
+      profile,
+      cartItems,
+      orders,
+      genie: { ...genie, status: "idle" },
+    };
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Storage unavailable; app still works in memory
+    }
+  }, [hydrated, city, userEmail, profile, cartItems, orders, genie]);
+
+  // One-time hydration from localStorage after mount.
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     const saved = readPersisted();
@@ -244,24 +337,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* eslint-enable react-hooks/set-state-in-effect */
 
   useEffect(() => {
-    if (!hydrated) return;
-    const payload: PersistedState = {
-      v: 1,
-      city,
-      userEmail,
-      profile,
-      cartItems,
-      orders,
-      genie: { ...genie, status: "idle" },
-    };
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // Storage can be unavailable in private mode; the app still works in memory.
-    }
-  }, [hydrated, city, userEmail, profile, cartItems, orders, genie]);
-
-  useEffect(() => {
     return () => {
       if (searchTimer.current !== null) {
         window.clearTimeout(searchTimer.current);
@@ -282,11 +357,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setCity = useCallback((nextCity: City) => {
     setCityState(nextCity);
     setProfile((current) => ({ ...current, city: nextCity }));
+    apiSync("/api/profile", {
+      method: "PUT",
+      body: JSON.stringify({ city: nextCity }),
+    });
   }, []);
 
   const saveProfile = useCallback((next: Profile) => {
     setProfile(next);
     setCityState(next.city);
+    apiSync("/api/profile", {
+      method: "PUT",
+      body: JSON.stringify({
+        address: next.address,
+        city: next.city,
+        diet: next.diet,
+        allergens: next.allergens,
+        budget: next.budget,
+      }),
+    });
   }, []);
 
   const login = useCallback((email: string) => {
@@ -295,6 +384,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     setUserEmail(null);
+    setProfile(DEFAULT_PROFILE);
+    setCartItems([]);
+    setOrders([]);
+    setGenie(initialGenieState);
+    apiSync("/api/auth/logout", { method: "POST" });
   }, []);
 
   const addToCart = useCallback<AppContextValue["addToCart"]>(
@@ -335,6 +429,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         return [...current, { dishId, qty: clampQty(amount) || 1 }];
       });
+
+      // Background API sync
+      apiSync("/api/cart", {
+        method: "POST",
+        body: JSON.stringify({
+          restaurantId: dish.restaurantId,
+          items: { [dishId]: amount },
+          replace: options.replace,
+        }),
+      });
+
       return { ok: true };
     },
     [cartItems, genie.extraAllergens, genie.queryDiet, profile],
@@ -348,7 +453,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return next > 0 ? [{ ...item, qty: next }] : [];
       }),
     );
-  }, []);
+    const existing = cartItems.find((item) => item.dishId === dishId);
+    apiSync("/api/cart", {
+      method: "POST",
+      body: JSON.stringify({
+        restaurantId: existing ? DISH_MAP[existing.dishId]?.restaurantId : "",
+        items: { [dishId]: clampQty(qty) },
+      }),
+    });
+  }, [cartItems]);
 
   const increment = useCallback((dishId: string, delta: number) => {
     setCartItems((current) => {
@@ -359,10 +472,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         item.dishId === dishId ? (next > 0 ? [{ ...item, qty: next }] : []) : [item],
       );
     });
-  }, []);
+    const existingItem = cartItems.find((item) => item.dishId === dishId);
+    apiSync("/api/cart", {
+      method: "POST",
+      body: JSON.stringify({
+        restaurantId: existingItem ? DISH_MAP[existingItem.dishId]?.restaurantId : "",
+        items: { [dishId]: existingItem ? clampQty(existingItem.qty + delta) : 0 },
+      }),
+    });
+  }, [cartItems]);
 
   const clearCart = useCallback(() => {
     setCartItems([]);
+    apiSync("/api/cart", { method: "DELETE" });
   }, []);
 
   const raiseCap = useCallback((cap: number) => {
@@ -516,6 +638,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       placedPreviews.current.set(preview.id, order);
       setOrders((current) => [order, ...current]);
       setCartItems([]);
+
+      // Background API call to place order
+      apiRequest("/api/place", {
+        method: "POST",
+        body: JSON.stringify({
+          confirmationId: preview.id,
+          highValueAck: acknowledged,
+        }),
+      }).catch(() => {
+        // Server will handle idempotency; local state is already updated
+      });
+
       return { ok: true, order };
     },
     [cartSummary, orders, profile.city],
@@ -538,6 +672,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           candidate.id === orderId ? { ...candidate, cancelledAt: Date.now() } : candidate,
         ),
       );
+      apiRequest(`/api/orders/${orderId}`, {
+        method: "POST",
+        body: JSON.stringify({ action: "cancel" }),
+      }).catch(() => {
+        // Server will handle; local state already updated
+      });
       return { ok: true };
     },
     [orders],
@@ -577,6 +717,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         text: `I've restored your ${order.restaurantName} tiffin from order #${order.id}. Check the items and confirm when you're ready.`,
       };
       setGenie((current) => ({ ...current, messages: [...current.messages, message] }));
+
+      // Background API call
+      apiSync("/api/cart", {
+        method: "POST",
+        body: JSON.stringify({
+          restaurantId: order.restaurantId,
+          items: Object.fromEntries(
+            order.items.map((item) => [item.dishId, item.qty]),
+          ),
+          replace: true,
+        }),
+      });
+
       return { ok: true };
     },
     [orders, profile],
