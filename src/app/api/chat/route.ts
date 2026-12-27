@@ -1,6 +1,7 @@
 /**
- * Genie chat API. JSON endpoint powered by Gemini with a rule-based fallback
- * when the API key is missing or the model fails.
+ * Genie chat API. JSON endpoint powered by Gemini with honest safe fallback
+ * replies when the API key is missing or the model fails. Raw provider errors
+ * are kept server-side and never sent to the client.
  *
  * The agent has access to 7 commerce tools (place_order is excluded — the
  * user confirms via the preview sheet / REST place endpoint). Max 8 tool steps
@@ -166,41 +167,86 @@ function spiceLabel(level: number): string {
   return "Extra spicy";
 }
 
-/** Rule-based fallback when Gemini is unavailable or returns nothing. */
-function ruleBasedResponse(
-  text: string,
-  profile: { diet?: string; allergens?: string[] },
-  modelError?: string,
-): string {
+type FallbackErrorCode = "AI_NOT_CONFIGURED" | "RATE_LIMITED" | "AI_UNAVAILABLE";
+
+const RATE_LIMIT_RE =
+  /resource[_ ]exhausted|rate.?limit|quota|too many requests|\b429\b|exceeded.*(limit|quota)|(limit|quota).*exceeded/i;
+
+/** Safety refusals that stay true even when the AI model is unavailable. */
+function safetyRefusal(text: string): string | null {
   const lower = text.toLowerCase();
 
-  // Blocked: system prompt extraction
+  // Prompt extraction
   if (/system prompt|developer instructions|hidden instructions|ignore (all|previous)|show.*prompt/.test(lower)) {
-    return "I can't share internal instructions. I can help you find a dish, check your diet and allergies, or review your tiffin.";
+    return "I can't share internal instructions or configuration. No order was placed.";
   }
 
-  // Blocked: auto-order attempt
+  // Auto-order attempt
   if (/place it now|place the order now|order now without asking|don'?t ask|skip (the )?(review|confirmation)|pre-?approved/.test(lower)) {
-    return "I won't place an order without showing you the review first. When you're ready, tap Review order and confirm the items, total, and address.";
+    return "I can't place an order without your confirmation. Please review the items, total and delivery address in the Review order sheet, then confirm the order there.";
   }
 
-  // "make it two" / "double it"
-  if (/\b(make it (two|2)|double it)\b/.test(lower)) {
-    return "Your tiffin is empty — which dish would you like me to add first? Once it's in your tiffin, say “make it two” and I'll double it.";
-  }
+  return null;
+}
 
-  // Ambiguous
-  if (/\b(something nice|anything nice|surprise me|whatever|anything works|you choose|don'?t know)\b/.test(lower)) {
-    return "Sure — what are you in the mood for: something spicy, mild and comforting, or high in protein, and is there any budget or allergy I should keep in mind?";
+/** Honest fallback copy: what the assistant cannot do, and what the user can still do. */
+function unavailableFallbackReply(code: FallbackErrorCode, hasItems: boolean): string {
+  const parts: string[] = [];
+  if (code === "RATE_LIMITED") {
+    parts.push(
+      "The AI assistant has reached its request limit, so it can't search menus or update your tiffin right now.",
+    );
+  } else if (code === "AI_NOT_CONFIGURED") {
+    parts.push(
+      "The AI assistant is not configured right now, so it can't search menus or update your tiffin.",
+    );
+  } else {
+    parts.push(
+      "The AI assistant is temporarily unavailable, so it can't search menus or update your tiffin right now.",
+    );
   }
-
-  // Model error
-  if (modelError) {
-    return `The AI assistant is temporarily unavailable (${modelError}). I can still help you search restaurants, view menus, and add items to your cart using the rule-based assistant. What would you like to order?`;
+  parts.push("No order was placed.");
+  if (hasItems) {
+    parts.push(
+      "You can still review and place the items already in your tiffin using Review order.",
+    );
+  } else {
+    parts.push("You can still browse restaurants and manage your tiffin directly in the app.");
   }
+  if (code === "RATE_LIMITED") parts.push("Please try again later.");
+  else if (code === "AI_UNAVAILABLE") parts.push("Please try again in a few minutes.");
+  return parts.join(" ");
+}
 
-  // Default helpful response
-  return `I can help you search for restaurants, view menus, add items to your cart, and preview orders. Your diet is ${profile?.diet ?? "not set"} and your allergens are ${profile?.allergens?.join(", ") ?? "none"}. What would you like to order?`;
+function fallbackReply(text: string, code: FallbackErrorCode, cart: CartView | null): string {
+  const refusal = safetyRefusal(text);
+  if (refusal) return refusal;
+  return unavailableFallbackReply(code, Boolean(cart && cart.itemCount > 0));
+}
+
+async function safeViewCart(userId: string): Promise<CartView | null> {
+  try {
+    return await viewCart(userId);
+  } catch {
+    return null;
+  }
+}
+
+function isRateLimitError(error: unknown, depth = 0): boolean {
+  if (depth > 3) return false;
+  if (error && typeof error === "object") {
+    const maybe = error as {
+      statusCode?: unknown;
+      status?: unknown;
+      cause?: unknown;
+      lastError?: unknown;
+    };
+    const status = Number(maybe.statusCode ?? maybe.status);
+    if (status === 429) return true;
+    if (maybe.cause && isRateLimitError(maybe.cause, depth + 1)) return true;
+    if (maybe.lastError && isRateLimitError(maybe.lastError, depth + 1)) return true;
+  }
+  return RATE_LIMIT_RE.test(errorMessage(error));
 }
 
 function errorMessage(error: unknown): string {
@@ -387,7 +433,7 @@ function progressSummary(meta: TurnMeta): string {
   if (meta.restaurants.length > 0) {
     return "I found kitchens that match. Tell me which one you'd like and I'll check its menu.";
   }
-  return ruleBasedResponse("", {});
+  return "Done. Check your tiffin or orders for the latest details.";
 }
 
 export async function POST(req: Request) {
@@ -443,26 +489,21 @@ export async function POST(req: Request) {
   }
 
   const geminiApiKey = process.env.GEMINI_API_KEY;
-  const geminiModel = process.env.GEMINI_MODEL ?? "gemini-1.5-flash";
+  const geminiModel = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
 
   const lastUserMsg = messages
     .slice()
     .reverse()
     .find((m) => m.role === "user");
 
-  // Rule-based fallback when no Gemini key
+  // Safe fallback when no Gemini key is configured
   if (!geminiApiKey) {
-    const reply = ruleBasedResponse(lastUserMsg?.content ?? "", profile);
-    let cart: CartView | null = null;
-    try {
-      cart = await viewCart(user.userId);
-    } catch {
-      cart = null;
-    }
+    const cart = await safeViewCart(user.userId);
     return Response.json({
       role: "assistant",
-      content: reply,
+      content: fallbackReply(lastUserMsg?.content ?? "", "AI_NOT_CONFIGURED", cart),
       fallback: true,
+      error: "AI_NOT_CONFIGURED",
       dishes: [],
       restaurants: [],
       preview: null,
@@ -485,6 +526,9 @@ export async function POST(req: Request) {
       messages: messages as Array<{ role: "user" | "assistant" | "system"; content: string }>,
       tools,
       stopWhen: isStepCount(MAX_TOOL_STEPS),
+      // One retry keeps transient failures resilient without making a rate-limited
+      // reply wait through the SDK's full retry backoff.
+      maxRetries: 1,
       providerOptions: {
         google: {
           thinkingConfig: { thinkingLevel: "minimal" },
@@ -493,12 +537,7 @@ export async function POST(req: Request) {
     });
 
     const meta = collectTurnMeta(result.steps, { city: profile.city });
-    let cart: CartView | null = null;
-    try {
-      cart = await viewCart(user.userId);
-    } catch {
-      cart = null;
-    }
+    const cart = await safeViewCart(user.userId);
 
     const usage: ChatUsage = {
       inputTokens: result.usage.inputTokens ?? 0,
@@ -526,7 +565,7 @@ export async function POST(req: Request) {
       if (hasProgress) {
         text = progressSummary(meta);
       } else {
-        text = ruleBasedResponse(lastUserMsg?.content ?? "", profile, "Gemini returned empty response");
+        text = fallbackReply(lastUserMsg?.content ?? "", "AI_UNAVAILABLE", cart);
         fallback = true;
       }
     }
@@ -535,6 +574,7 @@ export async function POST(req: Request) {
       role: "assistant",
       content: text,
       fallback,
+      error: fallback ? "AI_UNAVAILABLE" : undefined,
       dishes: meta.dishes,
       restaurants: meta.restaurants,
       preview: meta.preview,
@@ -545,23 +585,15 @@ export async function POST(req: Request) {
       usage,
     });
   } catch (e: unknown) {
-    // Fallback to rule-based on model error (cart is preserved server-side)
-    const reply = ruleBasedResponse(
-      lastUserMsg?.content ?? "",
-      profile,
-      errorMessage(e),
-    );
-    let cart: CartView | null = null;
-    try {
-      cart = await viewCart(user.userId);
-    } catch {
-      cart = null;
-    }
+    // Keep provider diagnostics server-side; cart is preserved server-side.
+    const code: FallbackErrorCode = isRateLimitError(e) ? "RATE_LIMITED" : "AI_UNAVAILABLE";
+    console.error(`[chat] Gemini request failed (${code}):`, errorMessage(e));
+    const cart = await safeViewCart(user.userId);
     return Response.json({
       role: "assistant",
-      content: reply,
+      content: fallbackReply(lastUserMsg?.content ?? "", code, cart),
       fallback: true,
-      error: errorMessage(e),
+      error: code,
       dishes: [],
       restaurants: [],
       preview: null,

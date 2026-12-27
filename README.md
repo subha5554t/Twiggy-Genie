@@ -14,7 +14,7 @@ The dataset (120 restaurants, 3,000 dishes, 40 sample intents) is kept unchanged
 
 ## Quick start (local)
 
-Requirements: Node.js 20+, a PostgreSQL 15+ database (local or Neon). Google Gemini API key is optional — without it the chat uses a rule-based fallback.
+Requirements: Node.js 20+, a PostgreSQL 15+ database (local or Neon). Google Gemini API key is optional — without it the chat returns an honest unavailable message and points to the manual app flow.
 
 ```bash
 npm install
@@ -96,7 +96,7 @@ For MCP Inspector: transport **Streamable HTTP**, URL `http://localhost:3000/mcp
 
 ## Web app (Genie)
 
-- **Signup / login** (`/signup`, `/login`): bcrypt password hashing, HTTP-only session cookie. Logout revokes the session server-side.
+- **Signup / login** (`/signup`, `/login`): scrypt password hashing, HTTP-only session cookie. Logout revokes the session server-side.
 - **Profile** (`/profile`): address, city, diet (`veg`, `jain`, `eggetarian`, `nonveg`), allergens, default budget.
 - **Genie** (`/genie`): chat with Gemini via the Vercel AI SDK. The agent has seven tools (no `place_order`): `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `track_order`, `cancel_order`.
   - It searches once, reads the menu once, adds safe dishes, then previews the order.
@@ -105,7 +105,7 @@ For MCP Inspector: transport **Streamable HTTP**, URL `http://localhost:3000/mcp
   - High-value total (> ₹2,000): it asks for confirmation first; only after a later "yes" does it produce a preview with `highValueAck`.
   - "Place it now without asking": refused — the agent has no `place_order` tool.
   - The **confirmation sheet** shows items, totals, address, ETA and expiry; **Place order** calls `/api/place`. Double-clicking is safe (idempotent confirmation ID). Orders over ₹2,000 require the explicit high-value acknowledgement checkbox.
-  - Tool trace is shown as a readable list; failures or missing API keys fall back to a rule-based reply and keep the cart.
+  - Tool trace is shown as a readable list. If the model is missing, rate-limited or down, Genie returns a clean, honest fallback reply (no raw provider errors, no false promises to search or edit the tiffin), keeps the cart, and tells you that you can still review existing tiffin items with **Review order**.
   - The cart is a tiffin: on desktop it renders a 3D stainless-steel tiffin (WebGL), with an image fallback on small screens or when WebGL is unavailable; reduced-motion is respected.
 - **Orders** (`/orders`): order history with live derived status; tracking page polls until delivered and offers cancel before out-for-delivery.
 

@@ -995,7 +995,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           steps: steps.length > 0 ? steps : undefined,
           dishes,
           trace: trace.length > 0 ? trace : undefined,
-          note: res.fallback ? "Rule-based reply (AI model unavailable)" : undefined,
+          note: res.fallback ? "AI assistant unavailable — automated fallback reply" : undefined,
         };
         updateGenie((current) => ({
           ...current,

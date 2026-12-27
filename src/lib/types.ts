@@ -157,7 +157,7 @@ export interface ChatMessage {
   dishes?: ChatDish[];
   /** Readable tool trace returned by `/api/chat`. */
   trace?: ChatTraceStep[];
-  /** Small honesty label, e.g. when the rule-based fallback answered. */
+  /** Small honesty label, e.g. when an automated fallback reply answered. */
   note?: string;
   fallback?: FallbackInfo;
   /** Set when a chat turn edits the tiffin, e.g. "make it two". */
