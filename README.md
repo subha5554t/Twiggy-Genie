@@ -105,7 +105,7 @@ For MCP Inspector: transport **Streamable HTTP**, URL `http://localhost:3000/mcp
   - High-value total (> ₹2,000): it asks for confirmation first; only after a later "yes" does it produce a preview with `highValueAck`.
   - "Place it now without asking": refused — the agent has no `place_order` tool.
   - The **confirmation sheet** shows items, totals, address, ETA and expiry; **Place order** calls `/api/place`. Double-clicking is safe (idempotent confirmation ID). Orders over ₹2,000 require the explicit high-value acknowledgement checkbox.
-  - Tool trace is shown as a readable list. If the model is missing, rate-limited or down, Genie returns a clean, honest fallback reply (no raw provider errors, no false promises to search or edit the tiffin), keeps the cart, and tells you that you can still review existing tiffin items with **Review order**.
+  - Tool trace is shown as a readable list. If the primary model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) is rate-limited or unavailable, Genie tries the secondary model (`GEMINI_FALLBACK_MODEL`, default `gemini-3.1-flash-lite`) once. If the key is missing or both models fail, Genie returns a clean, honest fallback reply (no raw provider errors, no false promises to search or edit the tiffin), keeps the cart, and tells you that you can still review existing tiffin items with **Review order**.
   - The cart is a tiffin: on desktop it renders a 3D stainless-steel tiffin (WebGL), with an image fallback on small screens or when WebGL is unavailable; reduced-motion is respected.
 - **Orders** (`/orders`): order history with live derived status; tracking page polls until delivered and offers cancel before out-for-delivery.
 
@@ -204,7 +204,7 @@ Deployed on Vercel (Next.js) + Neon Postgres on 27 Dec 2026:
 - **Live URL:** https://twiggy-genie-liard-nine.vercel.app
 - **Vercel project:** `twiggy-genie`, connected to GitHub repository `subha5554t/Twiggy-Genie` (production branch `master`); pushes to `master` deploy automatically.
 - **Database:** the existing production Neon database was reused as-is (no new database, no reset). Schema and dataset were already present, so no destructive `db:push` was run.
-- **Vercel production env:** `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `ORDER_STEP_SECONDS=30,90,240,420`, `TRAVEL_SPEED_KMH=20`, `APP_URL=https://twiggy-genie-liard-nine.vercel.app`, `NEXT_PUBLIC_APP_URL=https://twiggy-genie-liard-nine.vercel.app`. Values are stored in Vercel only; only names are documented here.
+- **Vercel production env:** `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`, `ORDER_STEP_SECONDS=30,90,240,420`, `TRAVEL_SPEED_KMH=20`, `APP_URL=https://twiggy-genie-liard-nine.vercel.app`, `NEXT_PUBLIC_APP_URL=https://twiggy-genie-liard-nine.vercel.app`. Values are stored in Vercel only; only names are documented here.
 - **Verify after deploy:** `npm run smoke -- https://twiggy-genie-liard-nine.vercel.app`, `GET /api/health`, and live MCP checks.
 
 ## Dataset and credits

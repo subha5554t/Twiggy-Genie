@@ -20,5 +20,5 @@
 - Development: [TypeScript](https://www.typescriptlang.org/), [Vitest](https://vitest.dev/), [Playwright](https://playwright.dev/), [Testing Library](https://testing-library.com/), [ESLint](https://eslint.org/), [tsx](https://tsx.is/)
 
 ## AI tools
-- Runtime assistant: **Google Gemini** (`GEMINI_MODEL`, currently `gemini-3.5-flash-lite`) through the Vercel AI SDK. When the key is missing, the provider is rate-limited or the model fails, the app returns a clean honest fallback message and keeps the cart.
+- Runtime assistant: **Google Gemini** (`GEMINI_MODEL`, currently `gemini-3.5-flash-lite`, with `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite` tried once when the primary is rate-limited or unavailable) through the Vercel AI SDK. When the key is missing, both models fail, or no reply is returned, the app returns a clean honest fallback message and keeps the cart.
 - Built with the **OpenCode** coding agent (DeepSeek V4.1 Flash model) under human review, following the event's design prompt and engineering rules.

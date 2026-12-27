@@ -490,6 +490,15 @@ export async function POST(req: Request) {
 
   const geminiApiKey = process.env.GEMINI_API_KEY;
   const geminiModel = process.env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
+  const fallbackModel = (
+    process.env.GEMINI_FALLBACK_MODEL ?? "gemini-3.1-flash-lite"
+  ).trim();
+  // Try the primary model first, then one secondary model if the primary is
+  // rate-limited or unavailable (each model has its own free-tier quota).
+  const candidateModels = [
+    geminiModel,
+    ...(fallbackModel && fallbackModel !== geminiModel ? [fallbackModel] : []),
+  ];
 
   const lastUserMsg = messages
     .slice()
@@ -515,85 +524,52 @@ export async function POST(req: Request) {
     });
   }
 
-  // Gemini multi-step tool loop
-  try {
-    const model = google(geminiModel);
-    const tools = createAgentTools(user.userId);
-
-    const result = await generateText({
-      model,
-      system: SYSTEM_PROMPT,
-      messages: messages as Array<{ role: "user" | "assistant" | "system"; content: string }>,
-      tools,
-      stopWhen: isStepCount(MAX_TOOL_STEPS),
-      // One retry keeps transient failures resilient without making a rate-limited
-      // reply wait through the SDK's full retry backoff.
-      maxRetries: 1,
-      providerOptions: {
-        google: {
-          thinkingConfig: { thinkingLevel: "minimal" },
-        },
-      },
-    });
-
-    const meta = collectTurnMeta(result.steps, { city: profile.city });
-    const cart = await safeViewCart(user.userId);
-
-    const usage: ChatUsage = {
-      inputTokens: result.usage.inputTokens ?? 0,
-      outputTokens: result.usage.outputTokens ?? 0,
-      totalTokens: result.usage.totalTokens ?? 0,
-      steps: result.steps.length,
-      model: geminiModel,
-    };
-
-    // The final step text, or the last step that produced text.
-    let text = (result.text ?? "").trim();
-    if (!text) {
-      for (let i = result.steps.length - 1; i >= 0; i -= 1) {
-        const stepText = (result.steps[i].text ?? "").trim();
-        if (stepText) {
-          text = stepText;
-          break;
-        }
+  // Gemini multi-step tool loop, with one fallback model on provider failure.
+  const tools = createAgentTools(user.userId);
+  const outcome = await (async () => {
+    let rateLimited = false;
+    for (let i = 0; i < candidateModels.length; i += 1) {
+      const candidate = candidateModels[i];
+      const isLast = i === candidateModels.length - 1;
+      try {
+        const result = await generateText({
+          model: google(candidate),
+          system: SYSTEM_PROMPT,
+          messages: messages as Array<{ role: "user" | "assistant" | "system"; content: string }>,
+          tools,
+          stopWhen: isStepCount(MAX_TOOL_STEPS),
+          // One retry keeps transient failures resilient without making a
+          // rate-limited reply wait through the SDK's full retry backoff.
+          maxRetries: 1,
+          providerOptions: {
+            google: {
+              thinkingConfig: { thinkingLevel: "minimal" },
+            },
+          },
+        });
+        return { ok: true as const, result, model: candidate };
+      } catch (e: unknown) {
+        const rate = isRateLimitError(e);
+        if (rate) rateLimited = true;
+        const code: FallbackErrorCode = rate ? "RATE_LIMITED" : "AI_UNAVAILABLE";
+        // Keep provider diagnostics server-side; never return them to the client.
+        console.error(
+          `[chat] Gemini request failed (${code}) model=${candidate}${isLast ? "" : " — trying fallback model"}:`,
+          errorMessage(e),
+        );
       }
     }
+    const code: FallbackErrorCode = rateLimited ? "RATE_LIMITED" : "AI_UNAVAILABLE";
+    return { ok: false as const, code };
+  })();
 
-    let fallback = false;
-    if (!text) {
-      const hasProgress = meta.toolCalls.length > 0;
-      if (hasProgress) {
-        text = progressSummary(meta);
-      } else {
-        text = fallbackReply(lastUserMsg?.content ?? "", "AI_UNAVAILABLE", cart);
-        fallback = true;
-      }
-    }
-
-    return Response.json({
-      role: "assistant",
-      content: text,
-      fallback,
-      error: fallback ? "AI_UNAVAILABLE" : undefined,
-      dishes: meta.dishes,
-      restaurants: meta.restaurants,
-      preview: meta.preview,
-      requiresHighValueAck: meta.requiresHighValueAck,
-      toolCalls: meta.toolCalls,
-      toolTrace: meta.toolTrace,
-      cart,
-      usage,
-    });
-  } catch (e: unknown) {
-    // Keep provider diagnostics server-side; cart is preserved server-side.
-    const code: FallbackErrorCode = isRateLimitError(e) ? "RATE_LIMITED" : "AI_UNAVAILABLE";
-    console.error(`[chat] Gemini request failed (${code}):`, errorMessage(e));
+  if (!outcome.ok) {
     const cart = await safeViewCart(user.userId);
     return Response.json({
       role: "assistant",
-      content: fallbackReply(lastUserMsg?.content ?? "", code, cart),
+      content: fallbackReply(lastUserMsg?.content ?? "", outcome.code, cart),
       fallback: true,
-      error: code,
+      error: outcome.code,
       dishes: [],
       restaurants: [],
       preview: null,
@@ -604,4 +580,54 @@ export async function POST(req: Request) {
       usage: null,
     });
   }
+
+  const { result, model: usedModel } = outcome;
+  const meta = collectTurnMeta(result.steps, { city: profile.city });
+  const cart = await safeViewCart(user.userId);
+
+  const usage: ChatUsage = {
+    inputTokens: result.usage.inputTokens ?? 0,
+    outputTokens: result.usage.outputTokens ?? 0,
+    totalTokens: result.usage.totalTokens ?? 0,
+    steps: result.steps.length,
+    model: usedModel,
+  };
+
+  // The final step text, or the last step that produced text.
+  let text = (result.text ?? "").trim();
+  if (!text) {
+    for (let i = result.steps.length - 1; i >= 0; i -= 1) {
+      const stepText = (result.steps[i].text ?? "").trim();
+      if (stepText) {
+        text = stepText;
+        break;
+      }
+    }
+  }
+
+  let fallback = false;
+  if (!text) {
+    const hasProgress = meta.toolCalls.length > 0;
+    if (hasProgress) {
+      text = progressSummary(meta);
+    } else {
+      text = fallbackReply(lastUserMsg?.content ?? "", "AI_UNAVAILABLE", cart);
+      fallback = true;
+    }
+  }
+
+  return Response.json({
+    role: "assistant",
+    content: text,
+    fallback,
+    error: fallback ? "AI_UNAVAILABLE" : undefined,
+    dishes: meta.dishes,
+    restaurants: meta.restaurants,
+    preview: meta.preview,
+    requiresHighValueAck: meta.requiresHighValueAck,
+    toolCalls: meta.toolCalls,
+    toolTrace: meta.toolTrace,
+    cart,
+    usage,
+  });
 }
