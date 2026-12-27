@@ -1,20 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Check, Copy } from "lucide-react";
-
-function generatePreviewToken(): string {
-  const bytes = new Uint8Array(16);
-  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
-  const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
-  return `tg_preview_${hex}`;
-}
+import { useApp } from "@/components/providers/AppProvider";
 
 function legacyCopy(text: string): boolean {
   const area = document.createElement("textarea");
@@ -53,8 +42,29 @@ const SETUP_STEPS = [
   "Paste your one-time token and save. Your assistant can now fill your tiffin, and you confirm every order here.",
 ] as const;
 
+const MCP_TOOLS = [
+  "search_restaurants",
+  "get_menu",
+  "add_to_cart",
+  "view_cart",
+  "preview_order",
+  "place_order",
+  "track_order",
+  "cancel_order",
+] as const;
+
+function formatExpiry(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}
+
 export function ConnectView({ serverUrl }: { serverUrl: string }) {
+  const { hydrated, userEmail } = useApp();
   const [token, setToken] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [tokenError, setTokenError] = useState<string | null>(null);
   const [copied, setCopied] = useState<"url" | "token" | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const urlTimer = useRef<number | null>(null);
@@ -90,10 +100,36 @@ export function ConnectView({ serverUrl }: { serverUrl: string }) {
     }
   }
 
-  function handleCreateToken() {
-    if (token) return;
-    setToken(generatePreviewToken());
+  async function handleCreateToken(event?: FormEvent) {
+    event?.preventDefault();
+    if (token || creating || !userEmail) return;
+    setCreating(true);
+    setTokenError(null);
     setCopyError(null);
+    try {
+      const res = await fetch("/api/tokens", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+      });
+      const data = (await res.json().catch(() => null)) as
+        | { token?: unknown; expiresAt?: unknown; error?: unknown }
+        | null;
+      if (!res.ok || typeof data?.token !== "string") {
+        setTokenError(
+          typeof data?.error === "string"
+            ? data.error
+            : "Could not create a token right now. Please try again.",
+        );
+        return;
+      }
+      setToken(data.token);
+      setExpiresAt(typeof data.expiresAt === "string" ? data.expiresAt : null);
+    } catch {
+      setTokenError("Could not reach the server. Check your connection and try again.");
+    } finally {
+      setCreating(false);
+    }
   }
 
   return (
@@ -140,9 +176,20 @@ export function ConnectView({ serverUrl }: { serverUrl: string }) {
           </button>
         </div>
         <p className="text-body-sm text-on-surface-variant">
-          Preview build: this is the planned MCP endpoint. The live server, token checks, and
-          MCP tools ship with the backend milestone.
+          Live MCP endpoint over Streamable HTTP. Every request must send{" "}
+          <code className="font-mono text-on-surface">Authorization: Bearer &lt;token&gt;</code>.
+          Missing or invalid tokens get HTTP 401.
         </p>
+        <div className="flex flex-col gap-xs rounded-input border border-outline bg-surface-steel p-md">
+          <span className="text-label-sm font-semibold text-on-surface">8 tools</span>
+          <div className="flex flex-wrap gap-x-md gap-y-xs">
+            {MCP_TOOLS.map((tool) => (
+              <code key={tool} className="font-mono text-body-sm text-on-surface-variant">
+                {tool}
+              </code>
+            ))}
+          </div>
+        </div>
       </section>
 
       <section className="flex flex-col gap-md border-b border-outline pb-xl">
@@ -153,21 +200,38 @@ export function ConnectView({ serverUrl }: { serverUrl: string }) {
           </p>
         </div>
 
-        <p className="rounded-input border border-outline bg-surface-steel p-md text-body-sm text-on-surface-variant">
-          Preview build: token creation is simulated in this browser. The token is not saved to
-          your profile, disappears when you reload, and is not accepted by any live server yet.
-        </p>
+        {hydrated && !userEmail ? (
+          <p className="rounded-input border border-outline bg-surface-steel p-md text-body-sm text-on-surface-variant">
+            <Link href="/login" className="font-semibold text-primary underline underline-offset-2">
+              Log in
+            </Link>{" "}
+            to create a personal token for your account. Building an automated client?{" "}
+            <code className="font-mono text-on-surface">POST /api/eval/token</code> creates a fresh
+            test user and returns a bearer token.
+          </p>
+        ) : (
+          <p className="rounded-input border border-outline bg-surface-steel p-md text-body-sm text-on-surface-variant">
+            Creates a real token for your account, stored only as a SHA-256 hash and valid for 30
+            days. It is shown once here, so copy it before leaving the page.
+          </p>
+        )}
 
         <div>
           <button
             type="button"
-            onClick={handleCreateToken}
-            disabled={token !== null}
+            onClick={() => void handleCreateToken()}
+            disabled={!hydrated || !userEmail || creating || token !== null}
             className="btn btn-primary min-h-[48px] px-xl"
           >
-            {token ? "Token created" : "Create token"}
+            {creating ? "Creating token…" : token ? "Token created" : "Create token"}
           </button>
         </div>
+
+        {tokenError && (
+          <p role="alert" className="text-body-sm text-error">
+            {tokenError}
+          </p>
+        )}
 
         <div aria-live="polite">
           {token && (
@@ -175,6 +239,7 @@ export function ConnectView({ serverUrl }: { serverUrl: string }) {
               <div className="flex min-w-0 flex-col gap-xs">
                 <span className="text-label-sm font-semibold text-primary">
                   Copy now — this token will not be shown again
+                  {expiresAt ? ` · valid until ${formatExpiry(expiresAt)}` : ""}
                 </span>
                 <code className="break-all font-mono text-body-md text-on-surface">{token}</code>
               </div>

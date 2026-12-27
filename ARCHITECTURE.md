@@ -110,6 +110,7 @@ All `/api/*` routes except `/api/health`, `/api/auth/*` and `/api/eval/token` re
 | `GET /api/orders`, `GET/POST /api/orders/[id]` | order history, tracking events, cancel (403 for another user's order) |
 | `POST /api/chat` | Genie agent turn (see section 10) |
 | `POST /api/eval/token` | create a fresh user + long-lived token from a profile (`diet`, `allergens`, `city`, `budget`) |
+| `POST /api/tokens` | browser-session-only minting of a personal 30-day bearer token for the `/connect` page (max 20 active per user; hash stored) |
 | `GET /api/health` | liveness + `select 1` database check |
 
 ## 9. MCP server (`/mcp`)

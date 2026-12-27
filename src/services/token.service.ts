@@ -14,6 +14,7 @@ import type { Allergen, City, Diet } from "@/lib/rules";
 const DEFAULT_CITY: City = "Bengaluru";
 const DEFAULT_DIET: Diet = "veg";
 const API_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const MAX_ACTIVE_USER_TOKENS = 20;
 
 const VALID_DIETS: ReadonlyArray<Diet> = ["veg", "jain", "eggetarian", "nonveg"];
 const VALID_CITIES: ReadonlyArray<City> = [
@@ -125,6 +126,41 @@ export async function createEvalToken(body: unknown): Promise<EvalTokenResult> {
   });
 
   return { token, userId: user.id };
+}
+
+export interface UserTokenResult {
+  token: string;
+  expiresAt: string;
+}
+
+/**
+ * Mint a personal bearer token for an already authenticated user. Only the
+ * SHA-256 hash is stored; the plaintext token is returned once.
+ */
+export async function createUserApiToken(userId: string): Promise<UserTokenResult> {
+  const db = getDb();
+  const now = new Date();
+  const existing = await db
+    .select({ expiresAt: schema.apiTokens.expiresAt })
+    .from(schema.apiTokens)
+    .where(eq(schema.apiTokens.userId, userId));
+  const active = existing.filter((row) => !row.expiresAt || row.expiresAt > now).length;
+  if (active >= MAX_ACTIVE_USER_TOKENS) {
+    throw new HttpError(
+      429,
+      `You already have ${MAX_ACTIVE_USER_TOKENS} active tokens. Reuse an existing token or wait for one to expire.`,
+    );
+  }
+
+  const token = randomToken();
+  const expiresAt = new Date(now.getTime() + API_TOKEN_TTL_MS);
+  await db.insert(schema.apiTokens).values({
+    userId,
+    tokenHash: hashToken(token),
+    label: "connect",
+    expiresAt,
+  });
+  return { token, expiresAt: expiresAt.toISOString() };
 }
 
 /** Verify a bearer API token. Returns { userId } or null if invalid/expired. */

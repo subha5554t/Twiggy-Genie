@@ -108,6 +108,7 @@ For MCP Inspector: transport **Streamable HTTP**, URL `http://localhost:3000/mcp
   - Tool trace is shown as a readable list. If the primary model (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) is rate-limited or unavailable, Genie tries the secondary model (`GEMINI_FALLBACK_MODEL`, default `gemini-3.1-flash-lite`) once. If the key is missing or both models fail, Genie returns a clean, honest fallback reply (no raw provider errors, no false promises to search or edit the tiffin), keeps the cart, and tells you that you can still review existing tiffin items with **Review order**.
   - The cart is a tiffin: on desktop it renders a 3D stainless-steel tiffin (WebGL), with an image fallback on small screens or when WebGL is unavailable; reduced-motion is respected.
 - **Orders** (`/orders`): order history with live derived status; tracking page polls until delivered and offers cancel before out-for-delivery.
+- **Connect** (`/connect`): shows the live `/mcp` server URL and the eight tool names; a logged-in user can create a real 30-day personal bearer token (stored only as a SHA-256 hash, shown once). Logged-out visitors are pointed to `/login` and to `POST /api/eval/token` for test tokens.
 
 ## Commerce API
 
@@ -117,6 +118,7 @@ All routes require `Authorization: Bearer <token>` (or the browser session cooki
 |---|---|
 | `GET /api/health` | `{ ok, db }` liveness + database check |
 | `POST /api/eval/token` | create fresh eval user and return `{ token }` |
+| `POST /api/tokens` | logged-in browser session mints a personal 30-day bearer token (`{ token, expiresAt }`); bearer tokens cannot mint tokens (403) |
 | `POST /api/auth/signup`, `/api/auth/login`, `/api/auth/logout`, `GET /api/auth/me` | account flows |
 | `GET /api/profile`, `PUT /api/profile` | read/update profile |
 | `GET /api/restaurants` | filters: `city`, `cuisine`, `dish`, `diet`, `allergens`, `maxPrice`, `minRating`, `maxEta`, `minSpice`, `maxSpice`, `openOnly`, `orderBy`, `limit` |
