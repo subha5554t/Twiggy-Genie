@@ -209,6 +209,17 @@ Deployed on Vercel (Next.js) + Neon Postgres on 27 Dec 2026:
 - **Vercel production env:** `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`, `ORDER_STEP_SECONDS=30,90,240,420`, `TRAVEL_SPEED_KMH=20`, `APP_URL=https://twiggy-genie-liard-nine.vercel.app`, `NEXT_PUBLIC_APP_URL=https://twiggy-genie-liard-nine.vercel.app`. Values are stored in Vercel only; only names are documented here.
 - **Verify after deploy:** `npm run smoke -- https://twiggy-genie-liard-nine.vercel.app`, `GET /api/health`, and live MCP checks.
 
+## AI usage log
+
+AI was used as a coding assistant throughout this project:
+
+- **Code generation**: Scaffolded Next.js route handlers, service-layer functions, React components, and test files. All generated code was reviewed, tested, and adjusted before committing.
+- **Architecture decisions**: The modular monolith design, service-layer boundaries, and fail-closed policy enforcement were refined with AI input, then validated against the fixed contract (endpoints, tool names, dataset IDs).
+- **Debugging**: Helped diagnose MCP auth issues, model fallback logic, and type errors across the codebase.
+- **Documentation**: Drafted README sections, ARCHITECTURE.md content, and inline code comments.
+
+All security-critical code (auth, policy rules, checkout transactions, guardrails) was hand-reviewed and covered by unit/integration tests. AI was never used to bypass validation or weaken safety checks.
+
 ## Dataset and credits
 
 See [CREDITS.md](./CREDITS.md). The dataset in `data/dataset/` is the Twiggy Genie v1 dataset supplied for India AI Open Round 2 (AI Engineer, Build); IDs are unchanged.
