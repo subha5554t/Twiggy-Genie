@@ -57,3 +57,4 @@ skills-lock.json
 # dataset archive (extracted copy lives in data/dataset)
 /1797832421911-twiggy_genie_v1.zip
 *.zip
+.vercel/
