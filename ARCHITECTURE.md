@@ -71,7 +71,7 @@ Filters: city (defaults to the profile city), cuisine, dish query, diet, exclude
 Open = `is_open && now within open_minute..close_minute` evaluated in Asia/Kolkata; closing time earlier than opening wraps past midnight (e.g. 18:00–02:00).
 
 ## 6. Cart
-One restaurant at a time. Adding from another restaurant returns `CART_OTHER_RESTAURANT` (HTTP 409) unless `replace: true` replaces the whole cart. Quantity is an integer clamped to 1–20; setting 0 (or negative) removes the line. Additions to closed restaurants are refused; removals are always allowed. Additions are re-checked against diet and profile allergens. Every change bumps `version`. Cart views include dish safety metadata (veg type, jain flag, allergens, prep minutes, restaurant name/city).
+One restaurant at a time. Adding from another restaurant returns `CART_OTHER_RESTAURANT` (HTTP 409) unless `replace: true` replaces the whole cart. Quantity is an integer clamped to 0–20; 0 or a negative value removes the line. Additions to closed restaurants are refused; removals are always allowed. Additions are re-checked against diet and profile allergens. Every change bumps `version`. Cart views include dish safety metadata (veg type, jain flag, allergens, prep minutes, restaurant name/city).
 
 ## 7. Checkout
 `preview_order({ confirmationId?, highValueAck? })`:
@@ -113,7 +113,7 @@ All `/api/*` routes except `/api/health`, `/api/auth/*` and `/api/eval/token` re
 | `GET /api/health` | liveness + `select 1` database check |
 
 ## 9. MCP server (`/mcp`)
-Streamable HTTP, stateless, `mcp-handler` 2.x with `@modelcontextprotocol/server` 2 + zod 4. `withMcpAuth` verifies `Authorization: Bearer <token>`; missing or bad tokens get HTTP 401. Cross-origin requests are rejected.
+Streamable HTTP, stateless, `mcp-handler` 2.x with `@modelcontextprotocol/server` 2 + zod 4. `withMcpAuth` verifies `Authorization: Bearer <token>`; missing or bad tokens get HTTP 401. Requests carrying a disallowed `Origin` header get HTTP 403 before auth runs; requests without an `Origin` header (non-browser MCP clients) are allowed.
 
 | Tool | Input (main) | Output (main) | Annotation |
 |---|---|---|---|
@@ -123,8 +123,10 @@ Streamable HTTP, stateless, `mcp-handler` 2.x with `@modelcontextprotocol/server
 | `view_cart` | — | cart | readOnly |
 | `preview_order` | confirmationId?, highValueAck? | confirmationId, cartHash, restaurant, items, subtotal, deliveryFee, total, highValue, highValueAckRequired, expiresAt, etaMinutes, address, blocked, blockReason | write |
 | `place_order` | confirmationId, highValueAck? | orderId, confirmationId, status, total, etaMinutes, idempotent | write |
-| `track_order` | orderId | order, events (403-style error for foreign orders) | readOnly |
-| `cancel_order` | orderId | status (allowed before OUT_FOR_DELIVERY) | write |
+| `track_order` | orderId | order (with derived `status`), events (403-style error for foreign orders) | readOnly |
+| `cancel_order` | orderId | ok, orderId, status (allowed before OUT_FOR_DELIVERY; same lifecycle rules as REST) | write |
+
+`track_order` and `cancel_order` (like the Genie agent's tools and the REST order routes) delegate to `orders.service`: the time-based lifecycle simulator derives status from `placed_at` using `ORDER_STEP_SECONDS` (default 30/90/240/420 s) and persists due events idempotently on read.
 
 Every tool declares typed `inputSchema` and `outputSchema`. Success returns `structuredContent` plus the same JSON as text. Failures return `isError: true` with a machine-readable code/message; validation failures surface as tool errors. No response ever includes restaurant `description` text.
 
@@ -157,6 +159,6 @@ bcryptjs password hashing; random tokens stored as SHA-256 hashes; HTTP-only, Sa
 
 ## 14. Trade-offs and limits
 - External MCP clients can call `preview_order` then `place_order` programmatically; a server cannot prove a human consented there. Genie's own agent enforces the human confirmation step, and the MCP `place_order` still requires the confirmation ID from a preview.
-- Derived order status needs no worker, but it only advances when an order is read; tracking polls while the page is open.
+- Derived order status needs no worker, but it advances when an order is read through REST, MCP or Genie; the tracking page polls while open.
 - Delivery speed (20 km/h) and city-default coordinates for eval users are documented approximations.
 - Vector/live traffic was not load-tested before deployment; load testing and hosted smoke checks are run after deploy.

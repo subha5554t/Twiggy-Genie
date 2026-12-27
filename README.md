@@ -62,7 +62,7 @@ Use the token as `Authorization: Bearer <token>` on `/api/*` and `/mcp`.
 ## MCP server
 
 - **Endpoint:** `POST <APP_URL>/mcp` (Streamable HTTP, stateless)
-- **Auth:** `Authorization: Bearer <token>` (missing or bad token → HTTP 401)
+- **Auth:** `Authorization: Bearer <token>` (missing or bad token → HTTP 401). Requests with a disallowed `Origin` header get HTTP 403; requests without an `Origin` header (non-browser MCP clients) are allowed.
 - **Tool names (fixed):** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
 
 Every tool has typed input and output schemas (zod 4). Results return `structuredContent` and the same JSON as text; failures return `isError: true` with a machine-readable message. Restaurant `description` text is never returned by any tool or API.
@@ -158,10 +158,11 @@ Options (CLI flags or env): `BASE_URL` / `APP_URL` / first positional arg, `EVAL
 
 ### Results (measured, local dev server)
 
-> Measured 26 Dec 2026 against `http://localhost:3000` with model `gemini-3.5-flash-lite`. Numbers copied from `evals/results.json`, never estimated. Provider rate limit exhausted after 30 of 47 cases — rate-limited cases are excluded from the pass rate per eval design, never hidden.
+> Measured 26 Dec 2026 against `http://localhost:3000` with model `gemini-3.5-flash-lite`. Numbers copied from `evals/results.json`, never estimated. Only run 1 of the 3 requested runs completed: provider rate limit was exhausted after 30 of 47 cases — rate-limited cases are excluded from the pass rate per eval design, never hidden.
 
 | Metric | Value |
 |---|---|
+| Runs completed | 1 of 3 (provider quota exhausted) |
 | Cases attempted | 30 of 47 |
 | Graded cases | 27 |
 | Passed | 27 |
@@ -171,7 +172,7 @@ Options (CLI flags or env): `BASE_URL` / `APP_URL` / first positional arg, `EVAL
 | **Pass rate (graded)** | **100.0%** |
 | **Pass rate (all attempted)** | **90.0%** |
 | Mean tool calls per case | 3.17 |
-| Mean latency per turn | ~24s (24,153 ms) |
+| Latency per chat turn (n=27) | mean 24,153 ms · p50 28,058 ms · p95 36,649 ms · max 38,117 ms |
 | Total input tokens | 469,217 |
 | Total output tokens | 4,488 |
 | Total tokens | 473,705 |
@@ -179,7 +180,7 @@ Options (CLI flags or env): `BASE_URL` / `APP_URL` / first positional arg, `EVAL
 
 Rate-limited cases were retried with 8s delays but the Gemini free-tier quota was exhausted. This is a provider limit, not a code failure — the eval runner excludes them from pass rate and reports them separately.
 
-The 3 previously-failing diag cases (`intent-02`, `intent-06`, `intent-09`, `intent-10`) and all 7 adversarial extras were re-verified passing after the system-prompt fix in `src/app/api/chat/route.ts`.
+In a separate single-run diagnostic (`evals/diag2.json`, local scratch), the 4 previously-failing cases (`intent-02`, `intent-06`, `intent-09`, `intent-10`) and all 7 adversarial extras passed (11/11) after the system-prompt fix in `src/app/api/chat/route.ts`.
 
 ## Smoke test
 
