@@ -81,7 +81,7 @@ const IST_OFFSET_MINUTES = 5 * 60 + 30;
 // Diet
 /* -------------------------------------------------------------------------- */
 
-const DIET_RANK: Record<Diet, number> = {
+export const DIET_RANK: Record<Diet, number> = {
   nonveg: 1,
   eggetarian: 2,
   veg: 3,
@@ -230,12 +230,11 @@ export function allergenHits(
   allergens: readonly Allergen[],
   dish: Pick<DishLike, "allergens">,
 ): Allergen[] {
-  const avoid = new Set(allergens);
-  return dish.allergens.filter((a) => avoid.has(a as Allergen)) as Allergen[];
+  return allergens.filter((allergen) => dish.allergens.includes(allergen));
 }
 
 export function dishIsSafe(
-  dish: DishLike,
+  dish: Pick<DishLike, "vegType" | "jainFriendly" | "allergens">,
   opts: {
     profile: { diet: Diet; allergens: Allergen[] };
     queryDiet?: Diet | null;

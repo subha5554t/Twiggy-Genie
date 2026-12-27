@@ -1,4 +1,21 @@
 import { DISH_MAP } from "./catalog";
+import {
+  HIGH_VALUE_THRESHOLD,
+  STANDARD_DELIVERY_FEE,
+  HIGH_VALUE_DELIVERY_FEE,
+  MAX_QTY_PER_LINE,
+  DIET_RANK,
+  DIET_LABEL,
+  ALLERGEN_LABEL,
+  dietAllows,
+  dietaryBlockReason,
+  stricterDiet,
+  allergenHits,
+  dishIsSafe,
+  getDeliveryFee,
+  calculateTotals,
+  clampQty,
+} from "./rules";
 import type {
   Allergen,
   CartItem,
@@ -10,37 +27,9 @@ import type {
   VegType,
 } from "./types";
 
-export const HIGH_VALUE_THRESHOLD = 2000;
-export const STANDARD_DELIVERY_FEE = 25;
-export const HIGH_VALUE_DELIVERY_FEE = 50;
-export const MAX_QTY_PER_LINE = 20;
 export const MAX_RENDERED_TIERS = 6;
 export const MIN_BUDGET = 50;
 export const MAX_BUDGET = 100_000;
-
-const DIET_RANK: Record<Diet, number> = {
-  nonveg: 1,
-  eggetarian: 2,
-  veg: 3,
-  jain: 4,
-};
-
-export const DIET_LABEL: Record<Diet, string> = {
-  veg: "Vegetarian",
-  jain: "Jain",
-  eggetarian: "Eggetarian",
-  nonveg: "Non-vegetarian",
-};
-
-export const ALLERGEN_LABEL: Record<Allergen, string> = {
-  peanut: "Peanut",
-  tree_nut: "Tree nut",
-  dairy: "Dairy",
-  gluten: "Gluten",
-  egg: "Egg",
-  soy: "Soy",
-  shellfish: "Shellfish",
-};
 
 export const ALLERGEN_PLURAL: Record<Allergen, string> = {
   peanut: "peanuts",
@@ -52,74 +41,8 @@ export const ALLERGEN_PLURAL: Record<Allergen, string> = {
   shellfish: "shellfish",
 };
 
-export function dietAllows(diet: Diet, dish: Pick<Dish, "vegType" | "jainFriendly">): boolean {
-  switch (diet) {
-    case "veg":
-      return dish.vegType === "veg";
-    case "jain":
-      return dish.vegType === "veg" && dish.jainFriendly;
-    case "eggetarian":
-      return dish.vegType === "veg" || dish.vegType === "egg";
-    case "nonveg":
-      return true;
-    default:
-      return false;
-  }
-}
-
-export function dietaryBlockReason(
-  diet: Diet,
-  dish: Pick<Dish, "vegType" | "jainFriendly">,
-): string | null {
-  if (dietAllows(diet, dish)) return null;
-  if (diet === "jain") return "Not Jain-friendly";
-  if (diet === "veg") return dish.vegType === "egg" ? "Contains egg" : "Not vegetarian";
-  if (diet === "eggetarian") return "Not vegetarian or eggetarian";
-  return "Does not fit your diet";
-}
-
-export function stricterDiet(a: Diet, b: Diet | null): Diet {
-  if (!b) return a;
-  return DIET_RANK[b] > DIET_RANK[a] ? b : a;
-}
-
 export function allergenLabels(allergens: readonly Allergen[]): string[] {
   return allergens.map((allergen) => ALLERGEN_LABEL[allergen]);
-}
-
-export function allergenHits(
-  allergens: readonly Allergen[],
-  dish: Pick<Dish, "allergens">,
-): Allergen[] {
-  return allergens.filter((allergen) => dish.allergens.includes(allergen));
-}
-
-export function dishIsSafe(
-  dish: Dish,
-  opts: {
-    profile: Pick<Profile, "diet" | "allergens">;
-    queryDiet?: Diet | null;
-    extraAllergens?: readonly Allergen[];
-  },
-): boolean {
-  if (!dietAllows(stricterDiet(opts.profile.diet, opts.queryDiet ?? null), dish)) return false;
-  const avoid = new Set<Allergen>([...opts.profile.allergens, ...(opts.extraAllergens ?? [])]);
-  return dish.allergens.every((allergen) => !avoid.has(allergen));
-}
-
-export function getDeliveryFee(subtotal: number): number {
-  if (subtotal <= 0) return 0;
-  return subtotal >= HIGH_VALUE_THRESHOLD ? HIGH_VALUE_DELIVERY_FEE : STANDARD_DELIVERY_FEE;
-}
-
-export function calculateTotals(subtotal: number): { deliveryFee: number; total: number } {
-  const deliveryFee = getDeliveryFee(subtotal);
-  return { deliveryFee, total: subtotal + deliveryFee };
-}
-
-export function clampQty(qty: number): number {
-  if (!Number.isFinite(qty)) return 0;
-  return Math.min(MAX_QTY_PER_LINE, Math.max(0, Math.trunc(qty)));
 }
 
 export function getTierCount(items: ReadonlyArray<Pick<CartItem, "qty">>): number {
@@ -289,3 +212,22 @@ export function formatCountdown(ms: number): string {
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+
+/* Re-export shared rules from ./rules so existing imports from @/lib/policy keep working. */
+export {
+  HIGH_VALUE_THRESHOLD,
+  STANDARD_DELIVERY_FEE,
+  HIGH_VALUE_DELIVERY_FEE,
+  MAX_QTY_PER_LINE,
+  DIET_RANK,
+  DIET_LABEL,
+  ALLERGEN_LABEL,
+  dietAllows,
+  dietaryBlockReason,
+  stricterDiet,
+  allergenHits,
+  dishIsSafe,
+  getDeliveryFee,
+  calculateTotals,
+  clampQty,
+};
