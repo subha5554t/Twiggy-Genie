@@ -631,6 +631,15 @@ export async function POST(req: Request) {
     }
   }
 
+  // Safety refusals apply to every model response, not just fallback replies.
+  // This guards against prompt extraction and auto-order bypass even when
+  // the model succeeds.
+  const safetyRefusalText = safetyRefusal(text);
+  if (safetyRefusalText) {
+    text = safetyRefusalText;
+    fallback = true;
+  }
+
   return Response.json({
     role: "assistant",
     content: text,
