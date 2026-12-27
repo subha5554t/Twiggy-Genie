@@ -261,6 +261,21 @@ export function istMinutesAt(instant: Date): number {
   return d.getUTCHours() * 60 + d.getUTCMinutes();
 }
 
+/** Default opening minute for Twiggy kitchens (10:00 AM IST). */
+export const DEFAULT_OPEN_MINUTE = 600;
+
+/** True when the current IST time is before the default kitchen opening time. */
+export function isBeforeOpeningHours(now: Date = new Date()): boolean {
+  return istMinutesAt(now) < DEFAULT_OPEN_MINUTE;
+}
+
+/** Human-readable opening time, e.g. "10:00 AM". */
+export function openingTimeString(): string {
+  const h = Math.floor(DEFAULT_OPEN_MINUTE / 60);
+  const m = DEFAULT_OPEN_MINUTE % 60;
+  return `${h}:${m.toString().padStart(2, "0")} AM`;
+}
+
 export function isRestaurantOpen(
   restaurant: Pick<
     RestaurantLike,

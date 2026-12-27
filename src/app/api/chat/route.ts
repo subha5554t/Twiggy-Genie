@@ -26,6 +26,7 @@ import { createAgentTools } from "@/services/agent-tools";
 import { viewCart, type CartView } from "@/services/cart.service";
 import type { PreviewResult } from "@/services/checkout.service";
 import type { RestaurantCard, DishCard } from "@/services/catalog.service";
+import { isBeforeOpeningHours, openingTimeString } from "@/lib/rules";
 
 export const runtime = "nodejs";
 
@@ -68,6 +69,10 @@ CRITICAL RULES:
    the tools; trust the open/closed status returned by tools.
 10. You have these tools: search_restaurants, get_menu, add_to_cart, view_cart,
     preview_order, track_order, cancel_order. You do NOT have place_order.
+11. Kitchens open at 10:00 AM IST. If search_restaurants returns 0 restaurants
+    because it is before opening time, tell the user clearly that restaurants
+    open at 10:00 AM and they can order after that. Do not invent restaurants
+    or dishes that are not in the tool results.
 
 HOW TO ACT (make real progress when a safe solution exists):
 - For an order request, search first (search_restaurants with the user's dish,
@@ -432,6 +437,9 @@ function progressSummary(meta: TurnMeta): string {
   }
   if (meta.restaurants.length > 0) {
     return "I found kitchens that match. Tell me which one you'd like and I'll check its menu.";
+  }
+  if (isBeforeOpeningHours()) {
+    return `Restaurants open at ${openingTimeString()}. You can order after that time.`;
   }
   return "Done. Check your tiffin or orders for the latest details.";
 }
