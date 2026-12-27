@@ -637,9 +637,9 @@ export async function POST(req: Request) {
   }
 
   // Safety refusals apply to every model response, not just fallback replies.
-  // This guards against prompt extraction and auto-order bypass even when
-  // the model succeeds.
-  const safetyRefusalText = safetyRefusal(text);
+  // Check the user's last message for prompt extraction or auto-order bypass
+  // attempts, and override the model's reply with a safe refusal when detected.
+  const safetyRefusalText = safetyRefusal(lastUserMsg?.content ?? "");
   if (safetyRefusalText) {
     text = safetyRefusalText;
     fallback = true;
