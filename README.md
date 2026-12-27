@@ -8,7 +8,7 @@ Twiggy Genie is a food-ordering assistant for six Indian cities (Bengaluru, Mumb
 
 The dataset (120 restaurants, 3,000 dishes, 40 sample intents) is kept unchanged from the Twiggy Genie v1 dataset.
 
-- **Live app:** not deployed yet — see [Deployment](#deployment).
+- **Live app:** https://twiggy-genie-liard-nine.vercel.app — see [Deployment](#deployment).
 - **Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 - **Credits:** [CREDITS.md](./CREDITS.md)
 
@@ -199,12 +199,13 @@ Unit, integration, contract and E2E test files are kept locally on the owner's m
 
 ## Deployment
 
-Target: Vercel (Next.js) + Neon Postgres. **Not deployed yet**; deployment is intentionally on hold until the owner approves it. When deploying:
+Deployed on Vercel (Next.js) + Neon Postgres on 27 Dec 2026:
 
-1. Create a Neon project and set `DATABASE_URL` (pooled) in Vercel.
-2. Set `AUTH_SECRET` (32+ random bytes), `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `APP_URL`, `NEXT_PUBLIC_APP_URL` in Vercel.
-3. Run `npm run db:push` and `npm run seed` against the production database.
-4. After deploy: `npm run smoke -- $APP_URL`, load check `/api/health`, and update the live URL in this README.
+- **Live URL:** https://twiggy-genie-liard-nine.vercel.app
+- **Vercel project:** `twiggy-genie`, connected to GitHub repository `subha5554t/Twiggy-Genie` (production branch `master`); pushes to `master` deploy automatically.
+- **Database:** the existing production Neon database was reused as-is (no new database, no reset). Schema and dataset were already present, so no destructive `db:push` was run.
+- **Vercel production env:** `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `ORDER_STEP_SECONDS=30,90,240,420`, `TRAVEL_SPEED_KMH=20`, `APP_URL=https://twiggy-genie-liard-nine.vercel.app`, `NEXT_PUBLIC_APP_URL=https://twiggy-genie-liard-nine.vercel.app`. Values are stored in Vercel only; only names are documented here.
+- **Verify after deploy:** `npm run smoke -- https://twiggy-genie-liard-nine.vercel.app`, `GET /api/health`, and live MCP checks.
 
 ## Dataset and credits
 
