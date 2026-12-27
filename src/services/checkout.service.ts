@@ -53,6 +53,7 @@ export interface PreviewResult {
   items: PreviewItem[];
   blocked: boolean;
   blockReason: string | null;
+  warnings: string[];
 }
 
 export const PREVIEW_ERROR = {
@@ -126,6 +127,7 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
       lat: schema.profiles.lat,
       lng: schema.profiles.lng,
       city: schema.profiles.city,
+      budget: schema.profiles.budget,
     })
     .from(schema.profiles)
     .where(eq(schema.profiles.userId, opts.userId))
@@ -203,6 +205,13 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
     throw new HttpError(400, PREVIEW_ERROR.HIGH_VALUE_ACK_REQUIRED);
   }
 
+  const warnings: string[] = [];
+  if (Number(profile.budget) > 0 && total > Number(profile.budget)) {
+    warnings.push(
+      `Total ₹${total} exceeds your budget of ₹${profile.budget}. Consider removing items or choosing cheaper dishes.`,
+    );
+  }
+
   const dishesForEta = cart.items
     .map((it) => dishMap.get(it.dishId))
     .filter((d): d is DishRow => d !== undefined);
@@ -266,7 +275,7 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
     lat: Number(profile.lat),
     lng: Number(profile.lng),
     etaMinutes: eta,
-    warnings: [],
+    warnings,
   };
 
   await db
@@ -308,6 +317,7 @@ export async function previewOrder(opts: PreviewOpts): Promise<PreviewResult> {
     items,
     blocked,
     blockReason,
+    warnings,
   };
 }
 

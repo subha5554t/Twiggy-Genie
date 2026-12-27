@@ -193,6 +193,7 @@ export interface Preview {
   address: string;
   etaMinutes: number;
   highValue: boolean;
+  warnings?: string[];
 }
 
 export interface SafetyCheck {

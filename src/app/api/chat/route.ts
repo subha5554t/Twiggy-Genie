@@ -99,6 +99,10 @@ HOW TO ACT (make real progress when a safe solution exists):
   (subtotal + delivery fee) must be <= X. Delivery fee is ₹25 below ₹2000 and
   ₹50 at/above ₹2000. If nothing fits, say which constraint could not be met
   and offer the closest safe labelled alternative without raising their budget.
+- Also respect the user's profile budget (shown in their settings). If the
+  preview total exceeds the profile budget, tell the user clearly which
+  constraint is exceeded and offer a cheaper alternative. Never silently
+  place a preview that is over the user's budget.
 - When search or menu results exist but NO dish matches the user's constraints
   (budget too low, wrong category like "dessert", allergen conflict, diet
   conflict), say plainly which constraint cannot be met. Name the constraint
@@ -390,10 +394,13 @@ function collectTurnMeta(
       } else if (tool === "preview_order") {
         if (typeof output.confirmationId === "string") {
           meta.preview = output as unknown as PreviewResult;
+          const warn = Array.isArray(output.warnings) && output.warnings.length > 0
+            ? ` · warnings: ${output.warnings.join("; ")}`
+            : "";
           meta.toolTrace.push({
             tool,
             ok: true,
-            summary: `preview ready · total ₹${Number(output.total ?? 0)}`,
+            summary: `preview ready · total ₹${Number(output.total ?? 0)}${warn}`,
           });
         } else {
           meta.toolTrace.push({ tool, ok: true, summary: "preview" });

@@ -149,6 +149,7 @@ interface ApiPreview {
   highValueAckRequired?: boolean;
   expiresAt: number;
   items: ApiPreviewItem[];
+  warnings?: string[];
 }
 
 interface ApiChatResponse {
@@ -461,6 +462,7 @@ function toUiPreview(p: ApiPreview, fallbackCity: City): Preview {
     address: p.address,
     etaMinutes: Number(p.etaMinutes),
     highValue: Boolean(p.highValue),
+    warnings: Array.isArray(p.warnings) ? p.warnings.map(String) : [],
   };
 }
 
