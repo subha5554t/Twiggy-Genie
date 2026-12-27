@@ -10,7 +10,7 @@
 import { z } from "zod";
 import { tool } from "ai";
 import { getDb, schema } from "@/db/client";
-import { eq, desc } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   searchRestaurants,
   type RestaurantCard,
@@ -25,6 +25,8 @@ import {
   previewOrder,
   type PreviewResult,
 } from "@/services/checkout.service";
+import { trackOrder, cancelOrder } from "@/services/orders.service";
+import { HttpError } from "@/lib/http-error";
 import type { Allergen } from "@/lib/rules";
 
 /** Context passed to every tool execute function. */
@@ -256,40 +258,20 @@ export function createAgentTools(userId: string) {
       orderId: z.string().describe("Order ID"),
     }),
     execute: async (input) => {
-      const db = getDb();
-      const [order] = await db
-        .select({
-          id: schema.orders.id,
-          restaurantId: schema.orders.restaurantId,
-          restaurantName: schema.orders.restaurantName,
-          subtotal: schema.orders.subtotal,
-          deliveryFee: schema.orders.deliveryFee,
-          total: schema.orders.total,
-          address: schema.orders.address,
-          etaMinutes: schema.orders.etaMinutes,
-          placedAt: schema.orders.placedAt,
-          cancelledAt: schema.orders.cancelledAt,
-          confirmationId: schema.orders.confirmationId,
-          userId: schema.orders.userId,
-        })
-        .from(schema.orders)
-        .where(eq(schema.orders.id, input.orderId))
-        .limit(1);
-      if (!order) {
-        return { error: "NOT_FOUND", message: "Order not found" };
+      try {
+        return await trackOrder(userId, input.orderId);
+      } catch (e) {
+        if (e instanceof HttpError && e.status === 404) {
+          return { error: "NOT_FOUND", message: e.message };
+        }
+        if (e instanceof HttpError && e.status === 403) {
+          return { error: "FORBIDDEN", message: e.message };
+        }
+        return {
+          error: "TRACK_FAILED",
+          message: e instanceof Error ? e.message : String(e),
+        };
       }
-      if (order.userId !== userId) {
-        return { error: "FORBIDDEN", message: "Order belongs to another user" };
-      }
-      const events = await db
-        .select({
-          status: schema.orderEvents.status,
-          at: schema.orderEvents.at,
-        })
-        .from(schema.orderEvents)
-        .where(eq(schema.orderEvents.orderId, input.orderId))
-        .orderBy(schema.orderEvents.at);
-      return { order, events };
     },
   });
 
@@ -304,45 +286,26 @@ export function createAgentTools(userId: string) {
       orderId: z.string().describe("Order ID"),
     }),
     execute: async (input) => {
-      const db = getDb();
-      const [order] = await db
-        .select({
-          id: schema.orders.id,
-          userId: schema.orders.userId,
-          cancelledAt: schema.orders.cancelledAt,
-        })
-        .from(schema.orders)
-        .where(eq(schema.orders.id, input.orderId))
-        .limit(1);
-      if (!order) {
-        return { error: "NOT_FOUND", message: "Order not found" };
+      try {
+        return await cancelOrder(userId, input.orderId);
+      } catch (e) {
+        if (e instanceof HttpError) {
+          if (e.status === 404) {
+            return { error: "NOT_FOUND", message: e.message };
+          }
+          if (e.status === 403) {
+            return { error: "FORBIDDEN", message: e.message };
+          }
+          if (e.message.includes("already cancelled")) {
+            return { error: "ALREADY_CANCELLED", message: e.message };
+          }
+          return { error: "NOT_CANCELLABLE", message: e.message };
+        }
+        return {
+          error: "CANCEL_FAILED",
+          message: e instanceof Error ? e.message : String(e),
+        };
       }
-      if (order.userId !== userId) {
-        return { error: "FORBIDDEN", message: "Order belongs to another user" };
-      }
-      if (order.cancelledAt) {
-        return { error: "ALREADY_CANCELLED", message: "Order already cancelled" };
-      }
-      const [latest] = await db
-        .select({ status: schema.orderEvents.status })
-        .from(schema.orderEvents)
-        .where(eq(schema.orderEvents.orderId, input.orderId))
-        .orderBy(desc(schema.orderEvents.at))
-        .limit(1);
-      const nonCancellable = ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
-      if (latest && nonCancellable.includes(latest.status)) {
-        return { error: "NOT_CANCELLABLE", message: "Order cannot be cancelled at this stage" };
-      }
-      await db
-        .update(schema.orders)
-        .set({ cancelledAt: new Date() })
-        .where(eq(schema.orders.id, input.orderId));
-      await db.insert(schema.orderEvents).values({
-        orderId: input.orderId,
-        status: "CANCELLED",
-        at: new Date(),
-      });
-      return { ok: true, orderId: input.orderId, status: "CANCELLED" };
     },
   });
 

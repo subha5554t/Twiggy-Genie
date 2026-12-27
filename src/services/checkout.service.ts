@@ -479,6 +479,7 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
     }
 
     const orderId = `TG-${randomBytes(4).toString("hex").toUpperCase()}`;
+    const placedAt = new Date();
     await tx.insert(schema.orders).values({
       id: orderId,
       userId: opts.userId,
@@ -490,6 +491,7 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
       address: snapshot.address,
       etaMinutes: snapshot.etaMinutes,
       confirmationId: confirmation.id,
+      placedAt,
     });
 
     for (const it of snapshot.items) {
@@ -507,12 +509,12 @@ export async function placeOrder(opts: PlaceOpts): Promise<PlaceResult> {
     await tx.insert(schema.orderEvents).values({
       orderId,
       status: "PLACED",
-      at: new Date(),
+      at: placedAt,
     });
 
     await tx
       .update(schema.confirmations)
-      .set({ usedAt: new Date(), orderId })
+      .set({ usedAt: placedAt, orderId })
       .where(eq(schema.confirmations.id, confirmation.id));
 
     await tx.delete(schema.cartItems).where(eq(schema.cartItems.userId, opts.userId));

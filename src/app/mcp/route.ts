@@ -20,7 +20,7 @@ import { withMcpAuth } from "mcp-handler";
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { getDb, schema } from "@/db/client";
-import { eq, desc } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   searchRestaurants,
 } from "@/services/catalog.service";
@@ -33,6 +33,7 @@ import {
   previewOrder,
   placeOrder,
 } from "@/services/checkout.service";
+import { trackOrder, cancelOrder } from "@/services/orders.service";
 import type { Allergen } from "@/lib/rules";
 
 /** Allowed CORS origins for the MCP endpoint. */
@@ -506,6 +507,7 @@ const initializeServer = (server: any) => {
         placedAt: z.string(),
         cancelledAt: z.string().nullable(),
         confirmationId: z.string(),
+        status: z.string(),
       }),
       events: z.array(z.object({
         status: z.string(),
@@ -517,54 +519,12 @@ const initializeServer = (server: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
 
-    const db = getDb();
-    const [order] = await db
-      .select({
-        id: schema.orders.id,
-        restaurantId: schema.orders.restaurantId,
-        restaurantName: schema.orders.restaurantName,
-        subtotal: schema.orders.subtotal,
-        deliveryFee: schema.orders.deliveryFee,
-        total: schema.orders.total,
-        address: schema.orders.address,
-        etaMinutes: schema.orders.etaMinutes,
-        placedAt: schema.orders.placedAt,
-        cancelledAt: schema.orders.cancelledAt,
-        confirmationId: schema.orders.confirmationId,
-        userId: schema.orders.userId,
-      })
-      .from(schema.orders)
-      .where(eq(schema.orders.id, orderId))
-      .limit(1);
-    if (!order) return mcpError("Order not found");
-    if (order.userId !== userId) return mcpError("Order belongs to another user");
-    const events = await db
-      .select({
-        status: schema.orderEvents.status,
-        at: schema.orderEvents.at,
-      })
-      .from(schema.orderEvents)
-      .where(eq(schema.orderEvents.orderId, orderId))
-      .orderBy(schema.orderEvents.at);
-    return mcpOk("Order tracking", {
-      order: {
-        id: order.id,
-        restaurantId: order.restaurantId,
-        restaurantName: order.restaurantName,
-        subtotal: Number(order.subtotal),
-        deliveryFee: Number(order.deliveryFee),
-        total: Number(order.total),
-        address: order.address,
-        etaMinutes: order.etaMinutes,
-        placedAt: order.placedAt.toISOString(),
-        cancelledAt: order.cancelledAt?.toISOString() ?? null,
-        confirmationId: order.confirmationId,
-      },
-      events: events.map((e: any) => ({
-        status: e.status,
-        at: new Date(String(e.at)).toISOString(),
-      })),
-    });
+    try {
+      const tracked = await trackOrder(userId, orderId);
+      return mcpOk("Order tracking", tracked);
+    } catch (e) {
+      return mcpError(e instanceof Error ? e.message : String(e));
+    }
   });
 
   // ------------------------------------------------------------------
@@ -586,39 +546,12 @@ const initializeServer = (server: any) => {
     const userId = await userIdFromToken(ctx.http?.authInfo);
     if (!userId) return mcpError("Not authenticated");
 
-    const db = getDb();
-    const [order] = await db
-      .select({
-        id: schema.orders.id,
-        userId: schema.orders.userId,
-        cancelledAt: schema.orders.cancelledAt,
-      })
-      .from(schema.orders)
-      .where(eq(schema.orders.id, orderId))
-      .limit(1);
-    if (!order) return mcpError("Order not found");
-    if (order.userId !== userId) return mcpError("Order belongs to another user");
-    if (order.cancelledAt) return mcpError("Order already cancelled");
-    const [latest] = await db
-      .select({ status: schema.orderEvents.status })
-      .from(schema.orderEvents)
-      .where(eq(schema.orderEvents.orderId, orderId))
-      .orderBy(desc(schema.orderEvents.at))
-      .limit(1);
-    const nonCancellable = ["OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
-    if (latest && nonCancellable.includes(latest.status)) {
-      return mcpError("Order cannot be cancelled at this stage");
+    try {
+      const result = await cancelOrder(userId, orderId);
+      return mcpOk("Order cancelled", result);
+    } catch (e) {
+      return mcpError(e instanceof Error ? e.message : String(e));
     }
-    await db
-      .update(schema.orders)
-      .set({ cancelledAt: new Date() })
-      .where(eq(schema.orders.id, orderId));
-    await db.insert(schema.orderEvents).values({
-      orderId,
-      status: "CANCELLED",
-      at: new Date(),
-    });
-    return mcpOk("Order cancelled", { ok: true, orderId, status: "CANCELLED" });
   });
 };
 
