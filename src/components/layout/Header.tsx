@@ -190,9 +190,12 @@ export function Header() {
 
       <AnimatePresence>
         {menuOpen && (
-          <div className="lg:hidden" id="mobile-menu">
+          <div
+            className="fixed inset-0 z-[60] overflow-hidden lg:hidden"
+            id="mobile-menu"
+          >
             <motion.div
-              className="fixed inset-0 z-[60] bg-on-surface/40"
+              className="absolute inset-0 bg-on-surface/40"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
@@ -205,7 +208,7 @@ export function Header() {
               role="dialog"
               aria-modal="true"
               aria-label="Site menu"
-              className="fixed inset-y-0 right-0 z-[70] flex w-[min(320px,88vw)] flex-col border-l border-outline bg-surface p-lg shadow-xl"
+              className="absolute inset-y-0 right-0 z-10 flex w-[min(320px,88vw)] flex-col border-l border-outline bg-surface p-lg shadow-xl"
               initial={{ x: "100%" }}
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
