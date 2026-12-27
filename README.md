@@ -209,6 +209,18 @@ Deployed on Vercel (Next.js) + Neon Postgres on 27 Dec 2026:
 - **Vercel production env:** `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`, `GEMINI_FALLBACK_MODEL=gemini-3.1-flash-lite`, `ORDER_STEP_SECONDS=30,90,240,420`, `TRAVEL_SPEED_KMH=20`, `APP_URL=https://twiggy-genie-liard-nine.vercel.app`, `NEXT_PUBLIC_APP_URL=https://twiggy-genie-liard-nine.vercel.app`. Values are stored in Vercel only; only names are documented here.
 - **Verify after deploy:** `npm run smoke -- https://twiggy-genie-liard-nine.vercel.app`, `GET /api/health`, and live MCP checks.
 
+## Accessibility (Lighthouse)
+
+Measured against `https://twiggy-genie-liard-nine.vercel.app` with Lighthouse (accessibility category only, headless Chromium):
+
+| Page | Score | Failing audits |
+|------|-------|----------------|
+| Home (`/`) | 100 | — |
+| Login (`/login`) | 100 | — |
+| Genie (`/genie`) | 100 | — |
+
+Target: accessibility ≥ 90. All pages meet the target with zero failing audits.
+
 ## AI usage log
 
 AI was used as a coding assistant throughout this project:
