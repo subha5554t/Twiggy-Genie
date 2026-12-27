@@ -71,9 +71,9 @@
     "latency_ms": {
       "count": 27,
       "mean": 24153,
-      "p50": null,
-      "p95": null,
-      "max": null
+      "p50": 28058,
+      "p95": 36649,
+      "max": 38117
     },
     "tokens": {
       "input": 469217,
